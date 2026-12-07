@@ -212,6 +212,11 @@ func testM2ResolutionGuards(t *testing.T, p product) {
 	ctx := t.Context()
 
 	wantPgError(t, resolve(ctx, app, postedEntry, "VOIDED", 0, uuid.UUID{}, uuid.UUID{}), codeCheck, "resolution_of_pending")
+	legs := []posting{{wallet, 30}, {clearing, -30}}
+	for split := range 2 { // the resolution before both postings, then between them
+		err := resolveIncompleteHold(ctx, app, legs[:split], legs[split:])
+		wantPgError(t, err, codeCheck, "resolution_of_complete_hold")
+	}
 	wantPgError(t, resolve(ctx, app, h, "POSTED", 31, wallet, clearing), codeCheck, "resolution_amount")
 	for _, outcome := range []string{"VOIDED", "EXPIRED"} {
 		_, err := app.Exec(ctx,
@@ -221,6 +226,29 @@ func testM2ResolutionGuards(t *testing.T, p product) {
 	wantBalance(t, app, wallet, balance{Posted: -100, PendingDr: 30})
 	wantBalance(t, app, clearing, balance{PendingCr: 30})
 	wantNoDrift(t, app)
+}
+
+// resolveIncompleteHold commits, in one transaction, a pending entry with the
+// legs before, a VOIDED resolution of it, then the legs after (D20: a hold
+// resolves only after both its postings exist; without the guard this commits
+// with the hold's amounts never released).
+func resolveIncompleteHold(ctx context.Context, conn *pgx.Conn, before, after []posting) error {
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		id, err := insertEntry(ctx, tx, entrySpec{phase: pending, postings: before})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO ledger.pending_resolutions (pending_entry_id, outcome) VALUES ($1, 'VOIDED')`, id); err != nil {
+			return err
+		}
+		for i, p := range after {
+			if _, err := tx.Exec(ctx, `INSERT INTO ledger.postings (entry_id, seq, account_id, amount) VALUES ($1, $2, $3, $4)`,
+				id, int16(len(before)+i+1), p.account, p.amount); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // fundedBounded returns an account of side with lower bound 0 and 100

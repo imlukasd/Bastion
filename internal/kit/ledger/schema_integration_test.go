@@ -41,7 +41,6 @@ func wantTriggers() []string {
 
 func testSchemaObjectsExist(t *testing.T, p product) {
 	owner := dbtest.Connect(t, p.ownerURL)
-	ctx := t.Context()
 
 	tables := column(t, owner, `SELECT tablename FROM pg_tables WHERE schemaname = 'ledger' ORDER BY 1`)
 	if want := []string{"accounts", "entries", "pending_resolutions", "postings", "seals", "unsealed"}; !slices.Equal(tables, want) {
@@ -65,8 +64,22 @@ func testSchemaObjectsExist(t *testing.T, p product) {
 		t.Errorf("ledger triggers:\n got %q\nwant %q", triggers, want)
 	}
 
-	// D12: every function is SECURITY DEFINER with an empty search_path.
-	rows, err := owner.Query(ctx, `SELECT proname, prosecdef, coalesce(proconfig, '{}')
+	checkFunctions(t, owner)
+
+	// D9: the app role may execute lock_accounts and no other ledger function.
+	executable := column(t, owner, `SELECT proname FROM pg_proc
+		WHERE pronamespace = 'ledger'::regnamespace AND has_function_privilege($1, oid, 'EXECUTE')
+		ORDER BY proname`, p.appRole)
+	if want := []string{"lock_accounts"}; !slices.Equal(executable, want) {
+		t.Errorf("%s may execute %v, want %v", p.appRole, executable, want)
+	}
+}
+
+// checkFunctions asserts the 7 ledger functions, each SECURITY DEFINER with
+// an empty search_path (D12).
+func checkFunctions(t *testing.T, owner *pgx.Conn) {
+	t.Helper()
+	rows, err := owner.Query(t.Context(), `SELECT proname, prosecdef, coalesce(proconfig, '{}')
 		FROM pg_proc WHERE pronamespace = 'ledger'::regnamespace ORDER BY proname`)
 	if err != nil {
 		t.Fatalf("functions: %v", err)
@@ -96,9 +109,9 @@ func testSchemaObjectsExist(t *testing.T, p product) {
 }
 
 // column returns the first column of every row.
-func column(t *testing.T, c *pgx.Conn, sql string) []string {
+func column(t *testing.T, c *pgx.Conn, sql string, args ...any) []string {
 	t.Helper()
-	rows, err := c.Query(t.Context(), sql)
+	rows, err := c.Query(t.Context(), sql, args...)
 	if err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}

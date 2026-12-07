@@ -19,9 +19,11 @@ func raceCases() []ledgerCase {
 	return []ledgerCase{
 		{name: "M4_ConcurrentDebitsCannotOverdraw", run: testM4ConcurrentDebitsCannotOverdraw},
 		{name: "M6_ConcurrentDuplicateWaitsThenFails", run: testM6ConcurrentDuplicateWaitsThenFails},
+		{name: "M6_ConcurrentDuplicateSucceedsAfterRollback", run: testM6ConcurrentDuplicateSucceedsAfterRollback},
 		{name: "M6_ConcurrentResolutionsOneWins", run: testM6ConcurrentResolutionsOneWins},
 		{name: "Lock_LockAccountsInIDOrder", run: testLockLockAccountsInIDOrder},
 		{name: "Lock_LockAccountsHoldsUntilCommit", run: testLockLockAccountsHoldsUntilCommit},
+		{name: "Lock_PostingWaitsForLockAccounts", run: testLockPostingWaitsForLockAccounts},
 	}
 }
 
@@ -120,6 +122,35 @@ func testM6ConcurrentDuplicateWaitsThenFails(t *testing.T, p product) {
 	wantBalance(t, s.a, dr, balance{Posted: 10})
 }
 
+// Race 1, other branch: when A rolls back, B's waiting duplicate succeeds.
+func testM6ConcurrentDuplicateSucceedsAfterRollback(t *testing.T, p product) {
+	s := openSessions(t, p)
+	dr, cr := pair(t, s.a)
+	ref := ids.New()
+	legs := []posting{{dr, 10}, {cr, -10}}
+	ctx := t.Context()
+
+	txA := beginA(t, s)
+	if _, err := insertEntry(ctx, txA, entrySpec{kind: "test_transfer", reference: ref, phase: posted, postings: legs}); err != nil {
+		t.Fatalf("A inserts the entry: %v", err)
+	}
+	idB := ids.New()
+	done := inB(t, s, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := insertEntry(ctx, tx, entrySpec{id: idB, kind: "test_transfer", reference: ref, phase: posted, postings: legs})
+		return err
+	})
+	if err := txA.Rollback(ctx); err != nil {
+		t.Fatalf("rollback A: %v", err)
+	}
+	if err := result(t, done); err != nil {
+		t.Fatalf("B after A's rollback: %v", err)
+	}
+	if n := count(t, s.a, `SELECT count(*) FROM ledger.entries WHERE kind = 'test_transfer' AND reference_id = $1 AND id = $2`, ref, idB); n != 1 {
+		t.Errorf("entries for the reference with B's id = %d, want 1", n)
+	}
+	wantBalance(t, s.a, dr, balance{Posted: 10})
+}
+
 // Race 2: POSTED and EXPIRED on one hold; the primary key decides.
 func testM6ConcurrentResolutionsOneWins(t *testing.T, p product) {
 	s := openSessions(t, p)
@@ -207,15 +238,16 @@ func testLockLockAccountsHoldsUntilCommit(t *testing.T, p product) {
 	if _, err := lockAccounts(ctx, txA, wallet, sink); err != nil {
 		t.Fatalf("A locks: %v", err)
 	}
-	if _, err := insertEntry(ctx, txA, entrySpec{phase: posted, postings: []posting{{wallet, 30}, {sink, -30}}}); err != nil {
-		t.Fatalf("A debits 30: %v", err)
-	}
+	// B blocks while A holds only the lock_accounts lock (D20).
 	var seen []int64
 	done := inB(t, s, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		seen, err = lockAccounts(ctx, tx, wallet)
 		return err
 	})
+	if _, err := insertEntry(ctx, txA, entrySpec{phase: posted, postings: []posting{{wallet, 30}, {sink, -30}}}); err != nil {
+		t.Fatalf("A debits 30: %v", err)
+	}
 	commitA(t, txA)
 	if err := result(t, done); err != nil {
 		t.Fatalf("B lock_accounts: %v", err)
@@ -223,4 +255,29 @@ func testLockLockAccountsHoldsUntilCommit(t *testing.T, p product) {
 	if len(seen) != 1 || seen[0] != -70 {
 		t.Errorf("B saw posted = %v, want [-70] (A's committed balance)", seen)
 	}
+}
+
+// Race table: a posting to an account held through lock_accounts waits for
+// the holder (brief Locks).
+func testLockPostingWaitsForLockAccounts(t *testing.T, p product) {
+	s := openSessions(t, p)
+	wallet, _ := fundedBounded(t, s.a, credit)
+	sink := account(t, s.a, accountSpec{normalSide: debit})
+	ctx := t.Context()
+
+	txA := beginA(t, s)
+	if _, err := lockAccounts(ctx, txA, wallet); err != nil {
+		t.Fatalf("A locks: %v", err)
+	}
+	done := inB(t, s, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := insertEntry(ctx, tx, entrySpec{phase: posted, postings: []posting{{wallet, 30}, {sink, -30}}})
+		return err
+	})
+	commitA(t, txA)
+	if err := result(t, done); err != nil {
+		t.Fatalf("B's posting after A: %v", err)
+	}
+	wantBalance(t, s.a, wallet, balance{Posted: -70})
+	wantBalance(t, s.a, sink, balance{Posted: -30})
+	wantNoDrift(t, s.a)
 }
