@@ -122,14 +122,15 @@ CREATE TABLE ledger.seals (seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   entry_hash bytea NOT NULL, chain_hash bytea NOT NULL, sealed_at timestamptz NOT NULL DEFAULT now());
 ```
 
-| Trigger (`SECURITY DEFINER`) | Effect |
+| Trigger or function (`SECURITY DEFINER`) | Effect |
 | --- | --- |
-| `postings_apply` | Applies a posting to `posted` (posted entries) or `pending_dr`/`pending_cr` (pending entries); `within_bound` fires immediately |
-| `resolutions_apply` | Releases the pending amounts of a resolved hold |
+| `postings_apply` | Applies a posting to `posted` (posted entries) or `pending_dr`/`pending_cr` (pending entries); `within_bound` fires immediately. Rejects a posting written outside its entry's transaction (`posting_same_transaction`) or to an account in another currency (`posting_currency`) |
+| `resolutions_apply` | Releases the pending amounts of a resolved hold. Rejects a target that is not pending (`resolution_of_pending`), and a `POSTED` amount above the held amount or a non-zero amount for `VOIDED`/`EXPIRED` (`resolution_amount`) |
 | `entry_balanced`, `posting_balanced` (deferred) | At commit: ≥ 2 postings (2 if pending), Σ = 0 (M1) |
-| `reject_mutation` | Rejects updates and deletes on entries, postings, resolutions, seals (M3) |
+| `reject_mutation`, `reject_truncate` | Rejects updates, deletes and truncation of entries, postings, resolutions and seals, for every role (M3) |
+| `ledger.lock_accounts(ids)` | Locks the accounts `ORDER BY id FOR UPDATE` and returns them; the application role has no `UPDATE` privilege, so this is how it locks |
 
-Application roles cannot update balance columns: **balances change only through these triggers** (M2).
+Application roles cannot update balance columns and insert accounts, entries, resolutions and seals without the balance, clock and transaction-id columns: **balances change only through these triggers** (M2). Guard violations raise `23514` with the rule as constraint name; `reject_mutation` raises `23001`.
 
 ### 3.2 Balances
 
@@ -158,7 +159,7 @@ func (b *Batch) Flush(ctx context.Context) ([]uuid.UUID, error)
 var ErrBoundViolated, ErrAlreadyPosted, ErrAlreadyResolved error
 ```
 
-`Flush` validates (Σ = 0; holds two-legged), resolves shards (`hash(entry_id) mod N`) and lazy owner accounts, locks all accounts once `ORDER BY id FOR UPDATE` (the last lock level of each product), inserts entries, resolutions and postings sorted by account, inserts `unsealed`, and maps `23514 within_bound` → `ErrBoundViolated`, `23505 (kind, reference_id)` → `ErrAlreadyPosted`. Callers that may hit a bound and continue flush inside a savepoint.
+`Flush` validates (Σ = 0; holds two-legged), resolves shards (`hash(entry_id) mod N`) and lazy owner accounts, locks all accounts once `ORDER BY id FOR UPDATE` through `ledger.lock_accounts` (the last lock level of each product), inserts entries, resolutions and postings sorted by account, inserts `unsealed`, and maps `23514 within_bound` → `ErrBoundViolated`, `23505 (kind, reference_id)` → `ErrAlreadyPosted`. Callers that may hit a bound and continue flush inside a savepoint.
 
 ### 3.4 Sharding, sealing, rebuild
 
