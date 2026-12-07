@@ -533,6 +533,8 @@ Stop and report instead of choosing when:
 
 Writer's assessment: ready for approval
 
+Owner: `approve`, 2026-12-07.
+
 0. Executor: strong (main session, Opus); no implementer runs, no stops. Skipped gates: none (critical item).
 1. Scope: `git diff --stat fa66eb2...HEAD` → 15 files, +2400 −17; without `docs/`: 11 files, +1856 −4. Core files: `db/{pay,tickets}/migrations/0002_ledger.sql` (identical except the app role), `internal/kit/ledger/{ledger,schema,balance,privileges,lock,race}_integration_test.go`, `migrations_test.go`; `doc.go`; TD §3.1 trigger table and §3.3 lock wording; `internal/platform/db/dbtest/stack_test.go` (D13). No new dependency. Every path is in Files (`-check` → `plan OK, item P1-05 OK`).
    Tests changed after the first `test(P1-05)` commit (4c4a24f):

@@ -15,6 +15,26 @@ Template:
 
 ---
 
+## 2026-12-07 — P1-05 Ledger kit: schema, triggers and privileges — Claude with Lukas
+
+- Done:
+  - `db/{pay,tickets}/migrations/0002_ledger.sql`: TD §3.1 tables, triggers (`postings_apply`, `resolutions_apply`, deferred `entry_balanced`/`posting_balanced`, `reject_mutation`/`reject_truncate`), `ledger.lock_accounts`, column-level grants for `pay_app`/`tickets_app`.
+  - Tests in `internal/kit/ledger` (one container, both products, 116 subtests incl. 6 race cases); `TestMigrations_LedgerIdentical` in the baseline; `TestStack_MigrationsApplied` checks only the baseline (D13).
+  - TD §3.1 trigger table and §3.3 lock wording updated (owner-approved with the brief).
+- Verified:
+  - At f549d9d: `go test ./internal/kit/ledger/...` → ok 4.6s; `task check` → `check OK`.
+  - At 5e58a77: `task test` (`-race`) → all ok.
+  - G4: 53 mutants, 52 killed, 1 equivalent accepted (`FOR NO KEY UPDATE`).
+- Not done / next: P1-06 Ledger Go API (notes in NOW.md).
+- Decisions: brief D1–D20 (docs/briefs/completed/P1-05-ledger-schema.md). Owner: `lock_accounts` (D11), baseline test loosened (D13), one guard for the review blocker and 0002 edited in place (D20). No new dependency.
+- Surprises:
+  - `FOR UPDATE`/`FOR SHARE` need the UPDATE privilege, so the app role cannot lock accounts directly (spiked before the brief).
+  - G5 round 1 found a blocker in the writer's and the spec's design: a resolution inserted before the hold's postings saw `held` NULL, passed, and released nothing (M2). Fixed by `resolution_of_complete_hold`.
+  - TRUNCATE takes ACCESS EXCLUSIVE before its trigger rejects it, so that test runs serially; TRUNCATE of `entries` fails on foreign keys before its trigger.
+  - The brief's migration header named both roles and contradicted D1; the test caught it before any code.
+
+---
+
 ## 2026-11-18 — P1-04 Architecture test for module boundaries — Claude with Lukas
 
 - Done:
