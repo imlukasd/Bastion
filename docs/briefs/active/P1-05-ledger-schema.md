@@ -110,8 +110,8 @@ The item's `done_when`, one clause per line:
 | D4 | How M1 is checked | Both deferred constraint triggers call one function, `ledger.assert_entry_balanced(entry, rule)`: `entry_balanced` (after INSERT on entries) and `posting_balanced` (after INSERT on postings), both `DEFERRABLE INITIALLY DEFERRED`. Rule: count ≥ 2, Σ = 0 (`numeric`, no overflow), count = 2 if pending. | writer, spike | `entry_balanced` alone catches an entry with no postings. `posting_balanced` catches a posting added after `SET CONSTRAINTS ledger.entry_balanced IMMEDIATE` already passed. Spiked: that case commits without `posting_balanced`, so neither trigger is redundant. |
 | D5 | A posting written in a later transaction | `postings_apply` rejects a posting whose entry's `xact_id` is not `pg_current_xact_id()` (`posting_same_transaction`). | writer (addition to TD §3.1) | M1 pitfall "posting two halves in different transactions"; an entry is complete at its commit. A later balanced pair (+x, −x) would pass M1 but change an entry that the sealer may already have hashed (M3). `pg_current_xact_id()` is the top-level id, so savepoints (TD §3.3) still pass. Spiked. |
 | D6 | A posting in another currency | `postings_apply` rejects a posting whose account currency differs from the entry's currency (`posting_currency`). | writer (addition to TD §3.1) | M1 is "Σ = 0 per currency", and an entry carries one currency. Without this guard, a VND entry could post to a USD account and still sum to 0. Spiked. |
-| D7 | Guards on resolutions | `resolutions_apply` rejects (a) a target entry that is not pending (`resolution_of_pending`); (b) a `posted_amount` above the held amount (the positive posting), or a non-zero `posted_amount` with `VOIDED`/`EXPIRED` (`resolution_amount`). Then it releases both postings' pending amounts. Resolving once is the primary key (23505). Not checked here: whether an `EXPIRED` resolution comes after `pending_expires_at` (owned by the pending expirer, P2-02), and whether the resolving entry moves exactly `posted_amount` (Go validation, P1-06). | writer (addition to TD §3.1) | (a) protects M2: releasing a posted entry would subtract amounts that were never held. (b) is TD §3.2 "POSTED ≤ held amount". Spiked. |
-| D8 | Whom `reject_mutation` stops | Every role, the owner included (row trigger `reject_mutation` BEFORE UPDATE OR DELETE). Plus a statement trigger `reject_truncate` BEFORE TRUNCATE on the same four tables, because row triggers do not see TRUNCATE. A superuser can still disable triggers; detecting that is the auditor's job (P1-14). | owner (2026-12-07) | INV M3 pitfall: "migrations that rewrite ledger rows" run as the owner. Spiked: owner UPDATE, DELETE and TRUNCATE (also `TRUNCATE accounts CASCADE`) raise 23001. |
+| D7 | Guards on resolutions | `resolutions_apply` rejects (a) a target entry that is not pending (`resolution_of_pending`); (a2) a hold that does not have both its postings yet (`resolution_of_complete_hold`; added after G5 round 1, D20); (b) a `posted_amount` above the held amount (the positive posting), or a non-zero `posted_amount` with `VOIDED`/`EXPIRED` (`resolution_amount`). Then it releases both postings' pending amounts. Resolving once is the primary key (23505). Not checked here: whether an `EXPIRED` resolution comes after `pending_expires_at` (owned by the pending expirer, P2-02), and whether the resolving entry moves exactly `posted_amount` (Go validation, P1-06). | writer (addition to TD §3.1) | (a) protects M2: releasing a posted entry would subtract amounts that were never held. (b) is TD §3.2 "POSTED ≤ held amount". (a2): without it a resolution inserted before the hold's postings sees no held amount (NULL), passes (b) and releases nothing (G5 round 1 blocker, reproduced). A posting added after the resolution would be a third posting of a pending entry, which M1 rejects at commit, so no second guard in `postings_apply` is needed. Consequence: one batch cannot create and resolve the same hold. Spiked. |
+| D8 | Whom `reject_mutation` stops | Every role, the owner included (row trigger `reject_mutation` BEFORE UPDATE OR DELETE). Plus a statement trigger `reject_truncate` BEFORE TRUNCATE on the same four tables, because row triggers do not see TRUNCATE. The owner (and a superuser) can still disable triggers (`ALTER TABLE … DISABLE TRIGGER`) or update balance columns directly; detecting that is the auditor's job (P1-14: `pg_trigger.tgenabled`, trigger and function definitions, privileges). | owner (2026-12-07) | INV M3 pitfall: "migrations that rewrite ledger rows" run as the owner. Spiked: owner UPDATE, DELETE and TRUNCATE (also `TRUNCATE accounts CASCADE`) raise 23001. |
 | D9 | Application-role privileges | `USAGE` on schema `ledger`; `SELECT` on all six tables; `INSERT` column by column where a column is a balance, the database clock or the transaction id: accounts without `posted`, `pending_dr`, `pending_cr`; entries without `xact_id`, `created_at`; resolutions without `resolved_at`; seals without `seq`, `sealed_at`; postings and unsealed in full. No `UPDATE`, `DELETE` or `TRUNCATE` on any ledger table. `EXECUTE` only on `ledger.lock_accounts`. | owner (2026-12-07) | M2: with table-wide INSERT the app could create an account with `posted = −1 000 000` (money from nothing; spiked: column grants deny it with 42501). TD §1.3: timestamps come from the database clock. Trigger functions need no `EXECUTE` grant to fire (spiked as `pay_app`). |
 | D10 | Rows leaving `ledger.unsealed` | Not in this item: `pay_app` has `SELECT` and `INSERT` only. P1-07 decides how the sealer removes rows (the writer will propose an AFTER INSERT trigger on `seals` that deletes the matching `unsealed` row, so no role needs `DELETE`). | owner (2026-12-07) | TD §8.3 gives `pay_app` no DELETE on ledger tables, and the sealer does not exist yet. |
 | D11 | How the app locks accounts, given that `FOR UPDATE` and `FOR SHARE` need the UPDATE privilege (spiked: 42501 for `pay_app`) | `ledger.lock_accounts(ids uuid[]) RETURNS SETOF ledger.accounts`, `SECURITY DEFINER`, body `SELECT * … WHERE id = ANY (ids) ORDER BY id FOR UPDATE`, `EXECUTE` granted to the app role. Row locks belong to the caller's transaction (spiked: a second session waits, `lock_timeout` 1 s fires). Alternative rejected: column UPDATE on a harmless column plus a trigger blocking direct updates (more surface, and a direct UPDATE would still lock and fire). TD §3.1 and §3.3 are updated in the feat commit. | owner (2026-12-07) | Without it P1-06 cannot lock accounts at all; with it the lock order lives in one place in SQL. |
@@ -123,6 +123,7 @@ The item's `done_when`, one clause per line:
 | D17 | sqlc | Not used in this item. Tests write raw SQL through pgx, because they test the schema itself, including statements that must fail. sqlc arrives with the first module queries (P1-06; the open question on its location is decided there). | writer | E16 is about module queries; the archtest consequence for generated code does not arise yet. |
 | D18 | Spec text | TD §3.1 gets the additions of D5–D9 and D11 (Contracts › TD edits), and TD §3.3 names `ledger.lock_accounts`, in the same commit as the SQL. INV is unchanged: the additions implement M1–M4 as stated. | writer (owner approves with the brief) | AGENTS.md: spec changes go in with the code, after owner approval. |
 | D19 | Executor and gates | `Executor: strong`; no skipped gate. | writer | Critical item (README › Choosing the executor). |
+| D20 | G5 round 1 findings (2026-12-07) | Blocker: add guard (a2) of D7 in `resolutions_apply` only. Fix it by editing `0002_ledger.sql` in place, not with a `0003`: the file has never left this branch (applied only to the local stack and to test containers), so the local volume is reset with `task down -- -v`, `task up`, `task migrate`. Minor findings, all taken: `Lock_LockAccountsHoldsUntilCommit` blocks B while A has only called `lock_accounts`; new `Lock_PostingWaitsForLockAccounts` and `M6_ConcurrentDuplicateSucceedsAfterRollback`; `Schema_ObjectsExist` asserts the app's EXECUTE only on `lock_accounts`; D8 and `doc.go` wording; notes for P1-06 (insert the resolution before the resolving entry's postings, TD §3.3 order) and P1-14 (trigger drift). The mutant `FOR UPDATE` → `FOR NO KEY UPDATE` in `lock_accounts` is accepted as equivalent: every writer of an account row also UPDATEs it, which conflicts with either lock. | owner (blocker guard, edit in place); writer (minor findings, delegated by the owner) | E23 protects migrations that others have applied; this one has not been. One guard is enough (D7). |
 
 ## Files
 Create:
@@ -223,19 +224,23 @@ CREATE TRIGGER postings_apply AFTER INSERT ON ledger.postings
   FOR EACH ROW EXECUTE FUNCTION ledger.postings_apply();
 
 -- resolutions_apply (TD §3.1, §3.2): releases the pending amounts of a resolved
--- hold. Guards: the target is a pending entry; POSTED moves at most the held
--- amount; VOIDED and EXPIRED move nothing.
+-- hold. Guards: the target is a pending entry with both its postings; POSTED
+-- moves at most the held amount; VOIDED and EXPIRED move nothing.
 CREATE FUNCTION ledger.resolutions_apply() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
-  e_phase text; held bigint;
+  e_phase text; n bigint; held bigint;
 BEGIN
   SELECT phase INTO e_phase FROM ledger.entries WHERE id = NEW.pending_entry_id;
   IF e_phase <> 'pending' THEN
     RAISE EXCEPTION 'ledger: entry % is not pending', NEW.pending_entry_id
       USING ERRCODE = 'check_violation', CONSTRAINT = 'resolution_of_pending';
   END IF;
-  SELECT amount INTO held FROM ledger.postings WHERE entry_id = NEW.pending_entry_id AND amount > 0;
+  SELECT count(*), max(amount) INTO n, held FROM ledger.postings WHERE entry_id = NEW.pending_entry_id;
+  IF n <> 2 THEN
+    RAISE EXCEPTION 'ledger: hold % has % postings; a hold is resolved after both are written', NEW.pending_entry_id, n
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'resolution_of_complete_hold';
+  END IF;
   IF NEW.posted_amount > held OR (NEW.outcome <> 'POSTED' AND NEW.posted_amount <> 0) THEN
     RAISE EXCEPTION 'ledger: resolution % of entry % moves %, held %', NEW.outcome, NEW.pending_entry_id, NEW.posted_amount, held
       USING ERRCODE = 'check_violation', CONSTRAINT = 'resolution_amount';
@@ -339,6 +344,7 @@ GRANT EXECUTE ON FUNCTION ledger.lock_accounts(uuid[]) TO pay_app;
 | M1 | INSERT posting outside its entry's transaction | 23514 | `posting_same_transaction` |
 | M1 | INSERT posting whose account currency ≠ entry currency | 23514 | `posting_currency` |
 | M2 | INSERT resolution of an entry that is not pending | 23514 | `resolution_of_pending` |
+| M2 | INSERT resolution of a hold that does not have both its postings yet | 23514 | `resolution_of_complete_hold` |
 | M2 | INSERT resolution with `posted_amount` > held, or ≠ 0 for VOIDED/EXPIRED | 23514 | `resolution_amount` |
 | M2/M3 | App role UPDATE/DELETE/TRUNCATE on a ledger table, INSERT into a withheld column, or `SELECT … FOR UPDATE/SHARE` on accounts | 42501 | — |
 | M3 | Any role: UPDATE/DELETE/TRUNCATE on entries, postings, pending_resolutions, seals | 23001 | — |
@@ -356,7 +362,7 @@ TD §3.1, the trigger table becomes:
 | Trigger or function (`SECURITY DEFINER`) | Effect |
 | --- | --- |
 | `postings_apply` | Applies a posting to `posted` (posted entries) or `pending_dr`/`pending_cr` (pending entries); `within_bound` fires immediately. Rejects a posting written outside its entry's transaction (`posting_same_transaction`) or to an account in another currency (`posting_currency`) |
-| `resolutions_apply` | Releases the pending amounts of a resolved hold. Rejects a target that is not pending (`resolution_of_pending`), and a `POSTED` amount above the held amount or a non-zero amount for `VOIDED`/`EXPIRED` (`resolution_amount`) |
+| `resolutions_apply` | Releases the pending amounts of a resolved hold. Rejects a target that is not pending (`resolution_of_pending`) or does not have both its postings yet (`resolution_of_complete_hold`), and a `POSTED` amount above the held amount or a non-zero amount for `VOIDED`/`EXPIRED` (`resolution_amount`) |
 | `entry_balanced`, `posting_balanced` (deferred) | At commit: ≥ 2 postings (2 if pending), Σ = 0 (M1) |
 | `reject_mutation`, `reject_truncate` | Rejects updates, deletes and truncation of entries, postings, resolutions and seals, for every role (M3) |
 | `ledger.lock_accounts(ids)` | Locks the accounts `ORDER BY id FOR UPDATE` and returns them; the application role has no `UPDATE` privilege, so this is how it locks |
@@ -389,6 +395,7 @@ TD §3.3: "locks all accounts once `ORDER BY id FOR UPDATE`" becomes "locks all 
 6. G3: `task test` → all ok under `-race`.
 7. G4: apply each row of Mutations to a working copy of the migration (Pay file), run the named test with `go test ./internal/kit/ledger/ -run 'TestLedger/pay/<Case>'`, see it fail, then restore with `git checkout -- db/`. Record each result in the item report.
 8. G5: `reviewer` subagent with P1-05 and the base commit; fix or raise its findings.
+9. After G5 round 1 (D20): tests of the new Test map rows in a `test(P1-05)` commit (the guard's case fails before the fix); the guard in both `0002_ledger.sql` files, the TD row and `doc.go` in a `fix(P1-05)` commit; `task down -- -v && task up && task migrate`; then G3, G4 (all mutants again) and G5 round 2.
 
 ## Test map
 All `TestLedger/…` cases run for both `pay` and `tickets`. Files are `internal/kit/ledger/<file>`.
@@ -396,7 +403,7 @@ All `TestLedger/…` cases run for both `pay` and `tickets`. Files are `internal
 | Clause | Test (file › name) | Asserts |
 | --- | --- | --- |
 | 1 | `migrations_test.go › TestMigrations_LedgerIdentical` | The Tickets file equals the Pay file once `tickets_app` is replaced by `pay_app`, and the Pay file grants to `pay_app` |
-| 1 | `schema_integration_test.go › TestLedger/*/Schema_ObjectsExist` | 6 tables; the named constraints of Contracts; the 12 triggers with their tables, timing and deferrability; 7 functions, all `prosecdef` and `proconfig = {search_path=""}` |
+| 1 | `schema_integration_test.go › TestLedger/*/Schema_ObjectsExist` | 6 tables; the named constraints of Contracts; the 12 triggers with their tables, timing and deferrability; 7 functions, all `prosecdef` and `proconfig = {search_path=""}`; the app role has EXECUTE on `lock_accounts` and on no other ledger function |
 | 1 | `schema_integration_test.go › TestLedger/*/Schema_ConstraintsRejectInvalidRows` | One subcase per default-named constraint in Contracts: the invalid row fails with the listed SQLSTATE and constraint name (owner connection for the `pending_dr`/`pending_cr` checks) |
 | 1 | `internal/platform/db/dbtest/stack_test.go › TestStack_MigrationsApplied` | Baseline still recorded first with its checksum (D13) |
 | 2 | `balance_integration_test.go › TestLedger/*/M1_UnbalancedEntryFailsAtCommit` | Inserts of (+100, −90) succeed, COMMIT fails 23514 (`entry_balanced`/`posting_balanced`); no entry, posting or balance change remains |
@@ -408,7 +415,7 @@ All `TestLedger/…` cases run for both `pay` and `tickets`. Files are `internal
 | 2 | `… › M1_BalancedEntryCommits` | A balanced entry commits; the INV M1 ledger-wide query returns no rows |
 | 3 | `balance_integration_test.go › TestLedger/*/M2_PostedEntryMovesPosted` | `posted` of both accounts moves by the amounts; pending columns unchanged; INV M2 Detect empty |
 | 3 | `… › M2_HoldThenResolve` | Hold → `pending_dr`/`pending_cr`; `VOIDED` releases both; a second hold `POSTED` with a resolving entry releases and moves `posted`; INV M2 Detect empty after each step |
-| 3 | `… › M2_ResolutionGuards` | Resolving a posted entry → 23514 `resolution_of_pending`; `POSTED` above held → `resolution_amount`; `VOIDED` with amount 5 → `resolution_amount`; balances unchanged |
+| 3 | `… › M2_ResolutionGuards` | Resolving a posted entry → 23514 `resolution_of_pending`; resolving a hold before its postings, and between its two postings → `resolution_of_complete_hold`; `POSTED` above held → `resolution_amount`; `VOIDED` with amount 5 → `resolution_amount`; balances unchanged |
 | 3 | `privileges_integration_test.go › TestLedger/*/M2_AppCannotUpdateAccounts` | App UPDATE of `posted`, `pending_dr`, `pending_cr`, `lower_bound`, `code` → 42501; `has_column_privilege(app, accounts, col, 'UPDATE')` false for every column |
 | 3 | `… › M2_AppCannotInsertWithheldColumns` | App INSERT naming `posted`, `pending_dr`, `pending_cr` (accounts), `xact_id`, `created_at` (entries), `resolved_at` (resolutions), `sealed_at` (seals) → 42501 |
 | 3 | `lock_integration_test.go › TestLedger/*/Lock_AppLocksOnlyThroughLockAccounts` | App `SELECT … FOR UPDATE` and `FOR SHARE` on accounts → 42501; `ledger.lock_accounts` returns the rows with their balances |
@@ -423,7 +430,9 @@ All `TestLedger/…` cases run for both `pay` and `tickets`. Files are `internal
 | 6 | `race_integration_test.go › TestLedger/*/M6_ConcurrentDuplicateWaitsThenFails` | B's duplicate waits on A's open entry; A commits; B fails 23505 |
 | 6 | `… › M6_ConcurrentResolutionsOneWins` | `POSTED` (A, open) and `EXPIRED` (B) on one hold: B waits, A commits, B fails 23505 `pending_resolutions_pkey`; pending released once |
 | Locks | `race_integration_test.go › TestLedger/*/Lock_LockAccountsInIDOrder` | D16: while A holds the lower id, B's `lock_accounts([higher, lower])` waits, and the higher id is still free (`FOR UPDATE NOWAIT` as owner succeeds) |
-| Locks | `… › Lock_LockAccountsHoldsUntilCommit` | B's `lock_accounts` on an account A locked through `lock_accounts` waits until A commits, then returns A's committed balance |
+| Locks | `… › Lock_LockAccountsHoldsUntilCommit` | B's `lock_accounts` blocks while A has only called `lock_accounts`; A then posts and commits; B returns A's committed balance |
+| Locks | `… › Lock_PostingWaitsForLockAccounts` | While A holds an account through `lock_accounts`, B's posting to it waits; A commits; B's entry commits and both balances are exact |
+| 6 | `race_integration_test.go › TestLedger/*/M6_ConcurrentDuplicateSucceedsAfterRollback` | B's duplicate waits on A's open entry; A rolls back; B commits; only B's entry exists |
 
 ## Locks
 This item adds no business transaction; it defines the locks on the last level of each product's order (Pay TD §18.1 level 6, Tickets TD §28.1 level 12: `ledger.accounts`, by id, once).
@@ -435,11 +444,12 @@ This item adds no business transaction; it defines the locks on the last level o
 ## Race table
 | Operation A | Operation B | Decided by (guard, constraint or lock) | Test |
 | --- | --- | --- | --- |
-| Entry (kind K, reference R), open | Entry (K, R) | Unique index `entries_kind_reference_id_key`: B waits; A commits → B 23505; A rolls back → B succeeds | `M6_ConcurrentDuplicateWaitsThenFails` |
+| Entry (kind K, reference R), open | Entry (K, R) | Unique index `entries_kind_reference_id_key`: B waits; A commits → B 23505; A rolls back → B succeeds | `M6_ConcurrentDuplicateWaitsThenFails`, `M6_ConcurrentDuplicateSucceedsAfterRollback` |
 | `POSTED` resolution of hold H, open | `EXPIRED` resolution of H | Primary key `pending_resolutions_pkey`: one wins; pending released once | `M6_ConcurrentResolutionsOneWins` |
 | Debit 60 on a bounded account with 100 available, open | Debit 60 on the same account | Row lock taken by `postings_apply`'s UPDATE; B re-evaluates `posted = posted + amount` on A's committed row; `within_bound` → 23514 | `M4_ConcurrentDebitsCannotOverdraw` |
 | `lock_accounts([X, Y])` | `lock_accounts([Y, X])` | `ORDER BY id` inside the function: both lock the lower id first, so no deadlock | `Lock_LockAccountsInIDOrder` |
 | `lock_accounts([X])`, open | `lock_accounts([X])` | `FOR UPDATE`: B waits and then reads A's committed balance | `Lock_LockAccountsHoldsUntilCommit` |
+| `lock_accounts([X])`, open | Posting to X | `FOR UPDATE` (the posting's foreign-key `KEY SHARE`, then its UPDATE, wait): B commits after A | `Lock_PostingWaitsForLockAccounts` |
 | Entry E committed | A later transaction adds postings to E | `posting_same_transaction` | `M1_PostingOutsideEntryTransactionFails` |
 
 ## Mutations
@@ -455,6 +465,7 @@ This item adds no business transaction; it defines the locks on the last level o
 | `postings_apply`: swap `pending_dr` and `pending_cr` | `M2_HoldThenResolve` |
 | Drop trigger `resolutions_apply` | `M2_HoldThenResolve` |
 | `resolutions_apply`: remove `resolution_of_pending` | `M2_ResolutionGuards` |
+| `resolutions_apply`: remove `resolution_of_complete_hold` | `M2_ResolutionGuards` |
 | `resolutions_apply`: remove `posted_amount > held` | `M2_ResolutionGuards` |
 | `resolutions_apply`: remove the non-zero check for `VOIDED`/`EXPIRED` | `M2_ResolutionGuards` |
 | `GRANT UPDATE (posted) ON ledger.accounts` to the app | `M2_AppCannotUpdateAccounts` |
@@ -471,6 +482,8 @@ This item adds no business transaction; it defines the locks on the last level o
 | Drop `pending_resolutions` primary key | `M6_ConcurrentResolutionsOneWins` |
 | `lock_accounts`: remove `ORDER BY id` | `Lock_LockAccountsInIDOrder` |
 | `lock_accounts`: remove `SECURITY DEFINER` | `Lock_AppLocksOnlyThroughLockAccounts` |
+| `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ledger` to the app | `Schema_ObjectsExist` |
+| `lock_accounts`: `FOR UPDATE` → `FOR NO KEY UPDATE` | none: equivalent mutant, accepted (D20) |
 | Remove `SET search_path = ''` from one function | `Schema_ObjectsExist` |
 | Each default-named constraint of Contracts dropped (one mutant each) | its `Schema_ConstraintsRejectInvalidRows` subcase |
 | Tickets file: one grant changed | `TestMigrations_LedgerIdentical` |
@@ -501,6 +514,7 @@ Stop and report instead of choosing when:
 - 2026-12-07 — Step 5: `task up && task migrate` → `migrate db/pay/migrations: applied 0002`, `migrate db/tickets/migrations: applied 0002`.
 - 2026-12-07 — Step 6 (G3): `task test` (`-race`) → all packages ok, exit 0.
 - 2026-12-07 — Step 7 (G4): 49 mutants (scratch script applying each to the Pay file, or the Tickets file for the last, running the named test in a fresh container, restoring with `git checkout`): 49 killed, 0 survived; `git status db/` clean afterwards. Per-mutant results go into the item report.
+- 2026-12-07 — Step 8 (G5 round 1, `reviewer`): CHANGES NEEDED. 1 blocker (a resolution inserted before the hold's postings passes the guards and releases nothing; reproduced by the writer on the local stack: VOIDED hold left `pending_dr = 30`), 5 minor. Owner decisions recorded as D20; Step 9 added.
 
 ## Surprises
 - Brief gap (Contracts): the migration's header comment names both roles ("(pay_app / tickets_app)"), so the two files cannot be identical except the app role, as D1 and `TestMigrations_LedgerIdentical` require; the dry run failed on it. Owner approved the fix on 2026-12-07 (with `ok tests`): the comment reads "db/pay and db/tickets hold the same file except the application role; internal/kit/ledger TestMigrations_LedgerIdentical keeps them so.".
@@ -508,6 +522,7 @@ Stop and report instead of choosing when:
 - `TRUNCATE` takes ACCESS EXCLUSIVE before its trigger rejects it, so `M3_OwnerCannotRewriteLedger` runs serially in its database (a `serial` flag on the case; D14 otherwise unchanged): run in parallel it could deadlock with the race cases' open transactions.
 - G4: the mutant "`within_bound` debit branch `+ pending_dr`" is killed by `M4_OutgoingHoldReducesAvailable` (debit subcase), not by `M4_BoundViolationFails23514` or `M4_IncomingHoldDoesNotAddToAvailable` as the Mutations table guessed: those cases have no debit-side pending amount.
 - G4: two mutants are killed by a second guard before the named one: without `resolution_of_pending`, releasing a posted entry hits `accounts_pending_dr_check`; without the `pending_resolutions` primary key, the second resolution hits `accounts_pending_dr_check` (double release). The named tests fail either way; the pending ≥ 0 checks are a second line of defence for M2.
+- G5 round 1 blocker (spec-level gap in D7): `SELECT … INTO` leaves `held` NULL when the hold has no positive posting yet, and `x > NULL` is NULL, so the guard passes. TD §3.3's Flush order (entries, resolutions, postings) reaches it when one batch creates and resolves a hold. Fixed by D20.
 - PostgreSQL 18 lists NOT NULL constraints in `pg_constraint` (`accounts_code_not_null`, …); `Schema_ObjectsExist` checks only the named constraints, so this has no effect.
 
 ## Outcome
