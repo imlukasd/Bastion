@@ -185,8 +185,8 @@
       "depends_on": ["P1-02"],
       "done_when": "The TD §3.1 schema and triggers exist in both databases; integration tests show: an unbalanced entry fails at commit (M1); balances change only through the triggers and the application role cannot update balance columns (M2); UPDATE and DELETE on entries, postings, resolutions and seals are rejected (M3); within_bound rejects a bound violation with 23514 (M4); a second entry with the same (kind, reference_id) fails with 23505 (M6).",
       "verify": ["go test ./internal/kit/ledger/..."],
-      "status": "todo",
-      "owner": null,
+      "status": "in_progress",
+      "owner": "Claude",
       "evidence": null
     },
     {

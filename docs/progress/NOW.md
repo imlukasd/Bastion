@@ -2,10 +2,10 @@
 
 Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 40 lines; history lives in [LOG.md](LOG.md).
 
-- **Updated:** 2026-12-07, Claude with Lukas (baseline fix: otel v1.47.0)
+- **Updated:** 2026-12-07, Claude with Lukas (P1-05 started)
 - **Phase:** 1 Foundations, in progress (4/15 done)
-- **Active item:** none
-- **Branch:** main
+- **Active item:** P1-05 Ledger kit: schema, triggers and privileges (critical; brief being drafted)
+- **Branch:** item/P1-05-ledger-schema
 
 ## State
 
@@ -20,8 +20,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 ## Next step
 
-1. Owner runs `/clear`, then `/catchup`.
-2. Propose the next ready item: P1-05 Ledger kit schema, triggers and privileges (critical, full brief with Locks/Race table/Mutations) or P1-10 Idempotency kit. New packages must fit the archtest allow-lists (E2).
+1. Draft docs/briefs/active/P1-05-ledger-schema.md (G1, critical, `Executor: strong`, full brief with Locks, Race table, Mutations): refs TD §3.1, §3.2, INV M1–M4, M6. Owner agreed the direction on 2026-12-07: two hand-written `0002_ledger.sql` (Pay, Tickets) kept identical by a unit test; no DELETE on `ledger.unsealed` yet (P1-07); column-level INSERT on `accounts` without balance columns; `reject_mutation` for every role plus `BEFORE TRUNCATE`; `SECURITY DEFINER` functions with `SET search_path = ''`. Owner to decide in the brief: `ledger.lock_accounts` (spike: `FOR UPDATE` needs UPDATE privilege) and loosening `TestStack_MigrationsApplied` (expects exactly one migration). Wait for `approve brief`.
 
 ## Open questions (owner decides)
 
