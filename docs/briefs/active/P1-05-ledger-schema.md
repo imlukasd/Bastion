@@ -497,11 +497,17 @@ Stop and report instead of choosing when:
 
 ## Progress
 - 2026-12-07 — Step 1 (G2) written (strong): `migrations_test.go`, `{ledger,schema,balance,privileges,lock,race}_integration_test.go`, D13 change in `stack_test.go`. Without the migration: `go test -short ./internal/kit/ledger/...` → FAIL `TestMigrations_LedgerIdentical` (`0002_ledger.sql: no such file`); `go test ./internal/kit/ledger/...` → every case fails with 42P01, 3F000 or "ledger tables = []"; `go test ./internal/platform/db/dbtest/...` → ok. Dry run with the spiked SQL in place (not committed, removed after): `go test -race -count=1` → 112 subtests PASS; `-race -count=2` → ok.
+- 2026-12-07 — Steps 2–4 done (strong): migrations extracted verbatim from Contracts (Tickets = Pay with `tickets_app`); `go test -short ./internal/kit/ledger/...` → ok; `go test ./internal/kit/ledger/... ./internal/platform/db/...` → ok; TD §3.1/§3.3 and `doc.go` edited; `task check` → `check OK`; commit 5399c3c `feat(P1-05): add ledger schema migration`.
+- 2026-12-07 — Step 5: `task up && task migrate` → `migrate db/pay/migrations: applied 0002`, `migrate db/tickets/migrations: applied 0002`.
+- 2026-12-07 — Step 6 (G3): `task test` (`-race`) → all packages ok, exit 0.
+- 2026-12-07 — Step 7 (G4): 49 mutants (scratch script applying each to the Pay file, or the Tickets file for the last, running the named test in a fresh container, restoring with `git checkout`): 49 killed, 0 survived; `git status db/` clean afterwards. Per-mutant results go into the item report.
 
 ## Surprises
 - Brief gap (Contracts): the migration's header comment names both roles ("(pay_app / tickets_app)"), so the two files cannot be identical except the app role, as D1 and `TestMigrations_LedgerIdentical` require; the dry run failed on it. Owner approved the fix on 2026-12-07 (with `ok tests`): the comment reads "db/pay and db/tickets hold the same file except the application role; internal/kit/ledger TestMigrations_LedgerIdentical keeps them so.".
 - `TRUNCATE ledger.entries` fails on its foreign keys (0A000) before `reject_truncate` fires, so that trigger is reachable only through `TRUNCATE … CASCADE`, where the other tables' triggers fire too. Its mutant is caught by `Schema_ObjectsExist` (exact trigger list), not by `M3_OwnerCannotRewriteLedger`.
 - `TRUNCATE` takes ACCESS EXCLUSIVE before its trigger rejects it, so `M3_OwnerCannotRewriteLedger` runs serially in its database (a `serial` flag on the case; D14 otherwise unchanged): run in parallel it could deadlock with the race cases' open transactions.
+- G4: the mutant "`within_bound` debit branch `+ pending_dr`" is killed by `M4_OutgoingHoldReducesAvailable` (debit subcase), not by `M4_BoundViolationFails23514` or `M4_IncomingHoldDoesNotAddToAvailable` as the Mutations table guessed: those cases have no debit-side pending amount.
+- G4: two mutants are killed by a second guard before the named one: without `resolution_of_pending`, releasing a posted entry hits `accounts_pending_dr_check`; without the `pending_resolutions` primary key, the second resolution hits `accounts_pending_dr_check` (double release). The named tests fail either way; the pending ≥ 0 checks are a second line of defence for M2.
 - PostgreSQL 18 lists NOT NULL constraints in `pg_constraint` (`accounts_code_not_null`, …); `Schema_ObjectsExist` checks only the named constraints, so this has no effect.
 
 ## Outcome
