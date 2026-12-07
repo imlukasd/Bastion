@@ -106,8 +106,9 @@ func TestStack_MigrationsApplied(t *testing.T) {
 	}
 }
 
-// checkBaselineRecorded asserts schema_migrations holds exactly version 1 with
-// the SHA-256 of the baseline file.
+// checkBaselineRecorded asserts the first schema_migrations row is version 1
+// with the SHA-256 of the baseline file. Later migrations are checked by the
+// items that add them (P1-05 D13).
 func checkBaselineRecorded(t *testing.T, conn *pgx.Conn, p product) {
 	t.Helper()
 	file, err := os.ReadFile(filepath.Join(dbtest.ModuleRoot(t), p.migrations, "0001_baseline.sql"))
@@ -127,8 +128,8 @@ func checkBaselineRecorded(t *testing.T, conn *pgx.Conn, p product) {
 		t.Fatalf("%s: schema_migrations: %v", p.database, err)
 	}
 	want := sha256.Sum256(file)
-	if len(got) != 1 || got[0].Version != 1 || !slices.Equal(got[0].Checksum, want[:]) {
-		t.Errorf("%s: schema_migrations = %+v, want one row (1, %x)", p.database, got, want)
+	if len(got) == 0 || got[0].Version != 1 || !slices.Equal(got[0].Checksum, want[:]) {
+		t.Errorf("%s: schema_migrations = %+v, want first row (1, %x)", p.database, got, want)
 	}
 }
 

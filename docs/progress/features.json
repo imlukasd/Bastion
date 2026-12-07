@@ -185,9 +185,40 @@
       "depends_on": ["P1-02"],
       "done_when": "The TD §3.1 schema and triggers exist in both databases; integration tests show: an unbalanced entry fails at commit (M1); balances change only through the triggers and the application role cannot update balance columns (M2); UPDATE and DELETE on entries, postings, resolutions and seals are rejected (M3); within_bound rejects a bound violation with 23514 (M4); a second entry with the same (kind, reference_id) fails with 23505 (M6).",
       "verify": ["go test ./internal/kit/ledger/..."],
-      "status": "todo",
-      "owner": null,
-      "evidence": null
+      "status": "done",
+      "owner": "Claude",
+      "evidence": {
+        "date": "2026-12-07",
+        "commit": "f549d9d",
+        "results": [
+          {"command": "go test ./internal/kit/ledger/...", "outcome": "pass", "output": "ok github.com/imlukasd/Bastion/internal/kit/ledger 4.643s (-count=1; 116 subtests PASS with -v)"}
+        ],
+        "mutations": [
+          "0002_ledger.sql:136 entry_balanced dropped → M1_EntryWithoutPostingsFailsAtCommit FAIL; restored",
+          "0002_ledger.sql:145 posting_balanced dropped → M1_PostingAfterEarlyCheckFailsAtCommit FAIL; restored",
+          "0002_ledger.sql:124 Σ = 0 and pending n = 2 rules removed (2 mutants) → M1_UnbalancedEntryFailsAtCommit, M1_PendingEntryNeedsExactlyTwoPostings FAIL; restored",
+          "0002_ledger.sql:62 posting_same_transaction disabled → M1_PostingOutsideEntryTransactionFails FAIL; restored",
+          "0002_ledger.sql:67 posting_currency disabled → M1_PostingCurrencyMustMatchEntry FAIL; restored",
+          "0002_ledger.sql:80 postings_apply dropped / pending_dr and pending_cr swapped → M2_PostedEntryMovesPosted, M2_HoldThenResolve FAIL; restored",
+          "0002_ledger.sql:112 resolutions_apply dropped → M2_HoldThenResolve FAIL; restored",
+          "0002_ledger.sql:92,97,101 resolution_of_pending, resolution_of_complete_hold, resolution_amount (> held; non-zero) disabled (4 mutants) → M2_ResolutionGuards FAIL; restored",
+          "0002_ledger.sql:185-193 app grants widened: UPDATE (posted), INSERT all columns on accounts and entries, DELETE on unsealed, EXECUTE on all functions (5 mutants) → M2_AppCannotUpdateAccounts, M2_AppCannotInsertWithheldColumns, M3_AppHasNoUpdateDeleteTruncate, Schema_ObjectsExist FAIL; restored",
+          "0002_ledger.sql:156-162 reject_mutation dropped on each of 4 tables (4 mutants) → M3_OwnerCannotRewriteLedger FAIL; restored",
+          "0002_ledger.sql:164-170 reject_truncate dropped on each of 4 tables (4 mutants) → M3_OwnerCannotRewriteLedger FAIL (entries: Schema_ObjectsExist FAIL); restored",
+          "0002_ledger.sql:15 within_bound CHECK (true) / credit without pending_dr / debit + pending_dr (3 mutants) → M4_BoundViolationFails23514, M4_OutgoingHoldReducesAvailable FAIL; restored",
+          "0002_ledger.sql:17 bounded_accounts_unsharded CHECK (true) → M4_BoundedAccountCannotBeSharded FAIL; restored",
+          "0002_ledger.sql:26 entries_kind_reference_id_key dropped (2 mutants) → M6_DuplicateEntryFails23505, M6_ConcurrentDuplicateWaitsThenFails, M6_ConcurrentDuplicateSucceedsAfterRollback FAIL; restored",
+          "0002_ledger.sql:38 pending_resolutions primary key dropped → M6_ConcurrentResolutionsOneWins FAIL; restored",
+          "0002_ledger.sql:179 lock_accounts ORDER BY id removed → Lock_LockAccountsInIDOrder FAIL; SECURITY DEFINER removed → Lock_AppLocksOnlyThroughLockAccounts FAIL; restored",
+          "0002_ledger.sql:179 FOR UPDATE → FOR NO KEY UPDATE survived: equivalent mutant, accepted (brief D20)",
+          "0002_ledger.sql postings_apply search_path removed → Schema_ObjectsExist FAIL; restored",
+          "0002_ledger.sql:8-51 15 default-named constraints dropped (one mutant each) → Schema_ConstraintsRejectInvalidRows/<constraint> FAIL; restored",
+          "db/tickets 0002_ledger.sql:190 one grant changed → TestMigrations_LedgerIdentical FAIL; restored"
+        ],
+        "review": "reviewer round 1 CHANGES NEEDED (1 blocker: resolution before the hold's postings passed the guards, INV M2; fixed by resolution_of_complete_hold in 5e58a77; 5 minor fixed), round 2 APPROVE",
+        "report": "docs/briefs/completed/P1-05-ledger-schema.md",
+        "approved_by": "Lukas"
+      }
     },
     {
       "id": "P1-06",
