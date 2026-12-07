@@ -125,7 +125,7 @@ CREATE TABLE ledger.seals (seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 | Trigger or function (`SECURITY DEFINER`) | Effect |
 | --- | --- |
 | `postings_apply` | Applies a posting to `posted` (posted entries) or `pending_dr`/`pending_cr` (pending entries); `within_bound` fires immediately. Rejects a posting written outside its entry's transaction (`posting_same_transaction`) or to an account in another currency (`posting_currency`) |
-| `resolutions_apply` | Releases the pending amounts of a resolved hold. Rejects a target that is not pending (`resolution_of_pending`), and a `POSTED` amount above the held amount or a non-zero amount for `VOIDED`/`EXPIRED` (`resolution_amount`) |
+| `resolutions_apply` | Releases the pending amounts of a resolved hold. Rejects a target that is not pending (`resolution_of_pending`) or does not have both its postings yet (`resolution_of_complete_hold`), and a `POSTED` amount above the held amount or a non-zero amount for `VOIDED`/`EXPIRED` (`resolution_amount`) |
 | `entry_balanced`, `posting_balanced` (deferred) | At commit: ≥ 2 postings (2 if pending), Σ = 0 (M1) |
 | `reject_mutation`, `reject_truncate` | Rejects updates, deletes and truncation of entries, postings, resolutions and seals, for every role (M3) |
 | `ledger.lock_accounts(ids)` | Locks the accounts `ORDER BY id FOR UPDATE` and returns them; the application role has no `UPDATE` privilege, so this is how it locks |

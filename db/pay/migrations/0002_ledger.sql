@@ -81,19 +81,23 @@ CREATE TRIGGER postings_apply AFTER INSERT ON ledger.postings
   FOR EACH ROW EXECUTE FUNCTION ledger.postings_apply();
 
 -- resolutions_apply (TD §3.1, §3.2): releases the pending amounts of a resolved
--- hold. Guards: the target is a pending entry; POSTED moves at most the held
--- amount; VOIDED and EXPIRED move nothing.
+-- hold. Guards: the target is a pending entry with both its postings; POSTED
+-- moves at most the held amount; VOIDED and EXPIRED move nothing.
 CREATE FUNCTION ledger.resolutions_apply() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
-  e_phase text; held bigint;
+  e_phase text; n bigint; held bigint;
 BEGIN
   SELECT phase INTO e_phase FROM ledger.entries WHERE id = NEW.pending_entry_id;
   IF e_phase <> 'pending' THEN
     RAISE EXCEPTION 'ledger: entry % is not pending', NEW.pending_entry_id
       USING ERRCODE = 'check_violation', CONSTRAINT = 'resolution_of_pending';
   END IF;
-  SELECT amount INTO held FROM ledger.postings WHERE entry_id = NEW.pending_entry_id AND amount > 0;
+  SELECT count(*), max(amount) INTO n, held FROM ledger.postings WHERE entry_id = NEW.pending_entry_id;
+  IF n <> 2 THEN
+    RAISE EXCEPTION 'ledger: hold % has % postings; a hold is resolved after both are written', NEW.pending_entry_id, n
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'resolution_of_complete_hold';
+  END IF;
   IF NEW.posted_amount > held OR (NEW.outcome <> 'POSTED' AND NEW.posted_amount <> 0) THEN
     RAISE EXCEPTION 'ledger: resolution % of entry % moves %, held %', NEW.outcome, NEW.pending_entry_id, NEW.posted_amount, held
       USING ERRCODE = 'check_violation', CONSTRAINT = 'resolution_amount';
