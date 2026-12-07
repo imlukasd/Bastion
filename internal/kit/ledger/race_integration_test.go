@@ -134,9 +134,11 @@ func testM6ConcurrentDuplicateSucceedsAfterRollback(t *testing.T, p product) {
 	if _, err := insertEntry(ctx, txA, entrySpec{kind: "test_transfer", reference: ref, phase: posted, postings: legs}); err != nil {
 		t.Fatalf("A inserts the entry: %v", err)
 	}
+	// B posts to other accounts, so it can wait only on the unique index.
+	drB, crB := pair(t, s.b)
 	idB := ids.New()
 	done := inB(t, s, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := insertEntry(ctx, tx, entrySpec{id: idB, kind: "test_transfer", reference: ref, phase: posted, postings: legs})
+		_, err := insertEntry(ctx, tx, entrySpec{id: idB, kind: "test_transfer", reference: ref, phase: posted, postings: []posting{{drB, 10}, {crB, -10}}})
 		return err
 	})
 	if err := txA.Rollback(ctx); err != nil {
@@ -148,7 +150,8 @@ func testM6ConcurrentDuplicateSucceedsAfterRollback(t *testing.T, p product) {
 	if n := count(t, s.a, `SELECT count(*) FROM ledger.entries WHERE kind = 'test_transfer' AND reference_id = $1 AND id = $2`, ref, idB); n != 1 {
 		t.Errorf("entries for the reference with B's id = %d, want 1", n)
 	}
-	wantBalance(t, s.a, dr, balance{Posted: 10})
+	wantBalance(t, s.a, dr, balance{})
+	wantBalance(t, s.a, drB, balance{Posted: 10})
 }
 
 // Race 2: POSTED and EXPIRED on one hold; the primary key decides.
