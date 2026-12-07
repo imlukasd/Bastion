@@ -4,7 +4,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 - **Updated:** 2026-12-07, Claude with Lukas (P1-05 started)
 - **Phase:** 1 Foundations, in progress (4/15 done)
-- **Active item:** P1-05 Ledger kit: schema, triggers and privileges (critical; G5 round 1: changes needed, fixing per brief D20)
+- **Active item:** P1-05 Ledger kit: schema, triggers and privileges (critical; round-1 fixes done, G3 green, G4 52/53 + 1 equivalent, G5 round 2 running)
 - **Branch:** item/P1-05-ledger-schema
 
 ## State
@@ -20,7 +20,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 ## Next step
 
-1. Step 9 of docs/briefs/active/P1-05-ledger-schema.md (D20): commit the new and changed tests (`test(P1-05)`), then the `resolution_of_complete_hold` guard in both `0002_ledger.sql`, TD §3.1 row and `doc.go` (`fix(P1-05)`); `task down -- -v && task up && task migrate`; G3, G4 (all mutants), G5 round 2; item report; owner's `approve`.
+1. G5 round 2 (`reviewer`, base fa66eb2); then the item report into the brief's Outcome and the owner's `approve`.
 2. Notes for later items: P1-06 inserts a resolution before the resolving entry's postings (TD §3.3 order), otherwise `within_bound` can fail on a fully held account; P1-14 drift checks must cover `pg_trigger.tgenabled` and trigger/function definitions (the owner can disable triggers).
 
 ## Open questions (owner decides)
