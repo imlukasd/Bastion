@@ -4,7 +4,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 - **Updated:** 2026-12-07, Claude with Lukas (P1-05 started)
 - **Phase:** 1 Foundations, in progress (4/15 done)
-- **Active item:** P1-05 Ledger kit: schema, triggers and privileges (critical; brief being drafted)
+- **Active item:** P1-05 Ledger kit: schema, triggers and privileges (critical; brief approved, writing tests G2)
 - **Branch:** item/P1-05-ledger-schema
 
 ## State
@@ -20,7 +20,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 ## Next step
 
-1. Draft docs/briefs/active/P1-05-ledger-schema.md (G1, critical, `Executor: strong`, full brief with Locks, Race table, Mutations): refs TD §3.1, §3.2, INV M1–M4, M6. Owner agreed the direction on 2026-12-07: two hand-written `0002_ledger.sql` (Pay, Tickets) kept identical by a unit test; no DELETE on `ledger.unsealed` yet (P1-07); column-level INSERT on `accounts` without balance columns; `reject_mutation` for every role plus `BEFORE TRUNCATE`; `SECURITY DEFINER` functions with `SET search_path = ''`. Owner to decide in the brief: `ledger.lock_accounts` (spike: `FOR UPDATE` needs UPDATE privilege) and loosening `TestStack_MigrationsApplied` (expects exactly one migration). Wait for `approve brief`.
+1. G2: write the Test map tests of docs/briefs/active/P1-05-ledger-schema.md (`internal/kit/ledger/migrations_test.go`, `*_integration_test.go`, D13 change in `stack_test.go`), run them, show they fail because the `ledger` schema is missing; wait for the owner's `ok tests`, then commit `test(P1-05): add ledger schema tests`. Then Steps 2–8 (Executor: strong).
 
 ## Open questions (owner decides)
 
