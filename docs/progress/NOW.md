@@ -4,7 +4,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 - **Updated:** 2026-12-07, Claude with Lukas (P1-05 started)
 - **Phase:** 1 Foundations, in progress (4/15 done)
-- **Active item:** P1-05 Ledger kit: schema, triggers and privileges (critical; brief approved, writing tests G2)
+- **Active item:** P1-05 Ledger kit: schema, triggers and privileges (critical; tests approved, implementing Steps 2–8)
 - **Branch:** item/P1-05-ledger-schema
 
 ## State
@@ -20,7 +20,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 ## Next step
 
-1. G2: write the Test map tests of docs/briefs/active/P1-05-ledger-schema.md (`internal/kit/ledger/migrations_test.go`, `*_integration_test.go`, D13 change in `stack_test.go`), run them, show they fail because the `ledger` schema is missing; wait for the owner's `ok tests`, then commit `test(P1-05): add ledger schema tests`. Then Steps 2–8 (Executor: strong).
+1. Steps 2–4 of docs/briefs/active/P1-05-ledger-schema.md: write `db/{pay,tickets}/migrations/0002_ledger.sql` exactly as Contracts, TD §3.1/§3.3 edits and `doc.go`; `task check` → `check OK`; commit `feat(P1-05): add ledger schema migration`. Then Steps 5–8 (local migrate, G3, G4 mutations, G5 reviewer).
 
 ## Open questions (owner decides)
 

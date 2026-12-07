@@ -141,9 +141,8 @@ Modify:
 
 ```sql
 -- Ledger kit schema (P1-05; TD §3.1, §3.2; INV M1–M4, M6). Runs as the owner.
--- db/pay and db/tickets hold the same file except the application role
--- (pay_app / tickets_app); internal/kit/ledger TestMigrations_LedgerIdentical
--- keeps them so.
+-- db/pay and db/tickets hold the same file except the application role;
+-- internal/kit/ledger TestMigrations_LedgerIdentical keeps them so.
 
 CREATE SCHEMA ledger;
 
@@ -497,7 +496,12 @@ Stop and report instead of choosing when:
 - a mutation survives (record it, do not change the test without the owner).
 
 ## Progress
+- 2026-12-07 — Step 1 (G2) written (strong): `migrations_test.go`, `{ledger,schema,balance,privileges,lock,race}_integration_test.go`, D13 change in `stack_test.go`. Without the migration: `go test -short ./internal/kit/ledger/...` → FAIL `TestMigrations_LedgerIdentical` (`0002_ledger.sql: no such file`); `go test ./internal/kit/ledger/...` → every case fails with 42P01, 3F000 or "ledger tables = []"; `go test ./internal/platform/db/dbtest/...` → ok. Dry run with the spiked SQL in place (not committed, removed after): `go test -race -count=1` → 112 subtests PASS; `-race -count=2` → ok.
 
 ## Surprises
+- Brief gap (Contracts): the migration's header comment names both roles ("(pay_app / tickets_app)"), so the two files cannot be identical except the app role, as D1 and `TestMigrations_LedgerIdentical` require; the dry run failed on it. Owner approved the fix on 2026-12-07 (with `ok tests`): the comment reads "db/pay and db/tickets hold the same file except the application role; internal/kit/ledger TestMigrations_LedgerIdentical keeps them so.".
+- `TRUNCATE ledger.entries` fails on its foreign keys (0A000) before `reject_truncate` fires, so that trigger is reachable only through `TRUNCATE … CASCADE`, where the other tables' triggers fire too. Its mutant is caught by `Schema_ObjectsExist` (exact trigger list), not by `M3_OwnerCannotRewriteLedger`.
+- `TRUNCATE` takes ACCESS EXCLUSIVE before its trigger rejects it, so `M3_OwnerCannotRewriteLedger` runs serially in its database (a `serial` flag on the case; D14 otherwise unchanged): run in parallel it could deadlock with the race cases' open transactions.
+- PostgreSQL 18 lists NOT NULL constraints in `pg_constraint` (`accounts_code_not_null`, …); `Schema_ObjectsExist` checks only the named constraints, so this has no effect.
 
 ## Outcome
