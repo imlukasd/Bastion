@@ -528,3 +528,57 @@ Stop and report instead of choosing when:
 - PostgreSQL 18 lists NOT NULL constraints in `pg_constraint` (`accounts_code_not_null`, …); `Schema_ObjectsExist` checks only the named constraints, so this has no effect.
 
 ## Outcome
+
+## Item report — P1-05 Ledger kit: schema, triggers and privileges
+
+Writer's assessment: ready for approval
+
+0. Executor: strong (main session, Opus); no implementer runs, no stops. Skipped gates: none (critical item).
+1. Scope: `git diff --stat fa66eb2...HEAD` → 15 files, +2400 −17; without `docs/`: 11 files, +1856 −4. Core files: `db/{pay,tickets}/migrations/0002_ledger.sql` (identical except the app role), `internal/kit/ledger/{ledger,schema,balance,privileges,lock,race}_integration_test.go`, `migrations_test.go`; `doc.go`; TD §3.1 trigger table and §3.3 lock wording; `internal/platform/db/dbtest/stack_test.go` (D13). No new dependency. Every path is in Files (`-check` → `plan OK, item P1-05 OK`).
+   Tests changed after the first `test(P1-05)` commit (4c4a24f):
+   - 4c8eb91 `test(P1-05): cover review round 1 findings`: owner decisions after G5 round 1 (D20): `M2_ResolutionGuards` covers a resolution before and between the hold's postings; new `Lock_PostingWaitsForLockAccounts`, `M6_ConcurrentDuplicateSucceedsAfterRollback`; `Lock_LockAccountsHoldsUntilCommit` blocks B while A holds only `lock_accounts`; `Schema_ObjectsExist` asserts EXECUTE only on `lock_accounts` (function checks moved to `checkFunctions` for E11).
+   - e50a06d `test(P1-05): make rollback race wait on unique index`: from G4 round 2 (the mutant survived because B also waited on A's account rows); within the owner's delegation for the minor findings.
+   No assertion was removed or loosened.
+2. Traceability (each `TestLedger` case runs for `pay` and `tickets`):
+   | Clause | Test (file › name) | Result |
+   | --- | --- | --- |
+   | 1 schema and triggers in both databases | `schema_integration_test.go › Schema_ObjectsExist` (6 tables, named constraints, 12 trigger definitions verbatim, 7 functions `SECURITY DEFINER` + `search_path=""`, EXECUTE only on `lock_accounts`), `Schema_ConstraintsRejectInvalidRows` (17 subcases); `migrations_test.go › TestMigrations_LedgerIdentical`; `stack_test.go › TestStack_MigrationsApplied` | pass |
+   | 2 M1 unbalanced entry fails at commit | `balance_integration_test.go › M1_UnbalancedEntryFailsAtCommit`, `M1_EntryWithoutPostingsFailsAtCommit`, `M1_PendingEntryNeedsExactlyTwoPostings`, `M1_PostingAfterEarlyCheckFailsAtCommit`, `M1_PostingOutsideEntryTransactionFails`, `M1_PostingCurrencyMustMatchEntry`, `M1_BalancedEntryCommits` | pass |
+   | 3 M2 balances only through triggers; app cannot update balances | `M2_PostedEntryMovesPosted`, `M2_HoldThenResolve`, `M2_ResolutionGuards`; `privileges_integration_test.go › M2_AppCannotUpdateAccounts`, `M2_AppCannotInsertWithheldColumns`; `lock_integration_test.go › Lock_AppLocksOnlyThroughLockAccounts`; INV M2 Detect empty after each balance case | pass |
+   | 4 M3 UPDATE/DELETE rejected | `M3_AppHasNoUpdateDeleteTruncate` (INV M3 Detect: `has_table_privilege` false, 6 tables × 3), `M3_OwnerCannotRewriteLedger` (23001 for the owner; rows unchanged) | pass |
+   | 5 M4 `within_bound` → 23514 | `M4_BoundViolationFails23514` (credit and debit), `M4_OutgoingHoldReducesAvailable`, `M4_IncomingHoldDoesNotAddToAvailable`, `M4_BoundedAccountCannotBeSharded`; `race_integration_test.go › M4_ConcurrentDebitsCannotOverdraw` | pass |
+   | 6 M6 duplicate (kind, reference_id) → 23505 | `M6_DuplicateEntryFails23505`, `M6_ConcurrentDuplicateWaitsThenFails`, `M6_ConcurrentDuplicateSucceedsAfterRollback`, `M6_ConcurrentResolutionsOneWins` | pass |
+   | Locks | `Lock_LockAccountsInIDOrder`, `Lock_LockAccountsHoldsUntilCommit`, `Lock_PostingWaitsForLockAccounts` | pass |
+3. Guards (all in `db/pay/migrations/0002_ledger.sql`, same lines in the Tickets file). G4: 53 mutants, each in a fresh container; 52 killed, 1 accepted as equivalent:
+   | Guard | Invariant | Location | Test | Mutation |
+   | --- | --- | --- | --- | --- |
+   | `entry_balanced` / `posting_balanced` (deferred) and their rule (n ≥ 2, Σ = 0, pending n = 2) | M1 | :124, :136, :145 | `M1_*` | 4 mutants killed |
+   | `posting_same_transaction` | M1, M3 | :62 | `M1_PostingOutsideEntryTransactionFails` | killed |
+   | `posting_currency` | M1 | :67 | `M1_PostingCurrencyMustMatchEntry` | killed |
+   | `postings_apply` (drop; swap pending_dr/cr) | M2 | :80 | `M2_PostedEntryMovesPosted`, `M2_HoldThenResolve` | 2 killed |
+   | `resolutions_apply` (drop), `resolution_of_pending`, `resolution_of_complete_hold`, `resolution_amount` (> held; non-zero) | M2 | :112, :92, :97, :101 | `M2_HoldThenResolve`, `M2_ResolutionGuards` | 5 killed |
+   | App grants: UPDATE (posted), INSERT all columns on accounts / entries, DELETE on unsealed, EXECUTE on all functions | M2, M3 | :185–193 | `M2_AppCannotUpdateAccounts`, `M2_AppCannotInsertWithheldColumns`, `M3_AppHasNoUpdateDeleteTruncate`, `Schema_ObjectsExist` | 5 killed |
+   | `reject_mutation` ×4, `reject_truncate` ×4 | M3 | :156–170 | `M3_OwnerCannotRewriteLedger`; `reject_truncate` on entries by `Schema_ObjectsExist` (TRUNCATE entries fails earlier on its foreign keys) | 8 killed |
+   | `within_bound` (drop; credit without pending_dr; debit + pending_dr), `bounded_accounts_unsharded` | M4 | :15, :17 | `M4_BoundViolationFails23514`, `M4_OutgoingHoldReducesAvailable`, `M4_BoundedAccountCannotBeSharded` | 4 killed |
+   | `entries_kind_reference_id_key` | M6 | :26 | `M6_DuplicateEntryFails23505`, `M6_ConcurrentDuplicateWaitsThenFails`, `M6_ConcurrentDuplicateSucceedsAfterRollback` | 2 killed |
+   | `pending_resolutions` primary key | M6 | :38 | `M6_ConcurrentResolutionsOneWins` | killed (by `accounts_pending_dr_check`: double release) |
+   | `lock_accounts` `ORDER BY id`; `SECURITY DEFINER`; `search_path = ''` | lock order, D11, D12 | :179 | `Lock_LockAccountsInIDOrder`, `Lock_AppLocksOnlyThroughLockAccounts`, `Schema_ObjectsExist` | 3 killed |
+   | `lock_accounts` `FOR UPDATE` → `FOR NO KEY UPDATE` | — | :179 | — | survived; equivalent, accepted (D20) |
+   | 15 default-named constraints (`accounts_*_check`, `…_pkey`, `…_fkey`, `entries_phase_check`, `entries_pending_expiry`, `resolutions_posted_has_entry`, `seals_entry_id_key`, `unsealed_pkey`, …) | schema | DDL :8–51 | `Schema_ConstraintsRejectInvalidRows/<name>` | 15 killed |
+   | Tickets file drift | D1 | tickets :190 | `TestMigrations_LedgerIdentical` | killed |
+4. Verify (WSL2, Docker Engine 29.9.2, PostgreSQL 18.6):
+   - `go test ./internal/kit/ledger/...` (at c9b5482, `-count=1`) → `ok github.com/imlukasd/Bastion/internal/kit/ledger 4.443s`; 116 PASS lines with `-v`.
+   - `task check` (at 5e58a77) → `check OK`.
+   - `task test` (`-race -count=1 ./...`, at 5e58a77) → all 10 packages with tests `ok`, exit 0. Reviewer at c9b5482: `go test -race -count=2 ./internal/kit/ledger/... ./internal/platform/db/dbtest/...` → ok.
+   - `task down -- -v && task up && task migrate` → `migrate db/pay/migrations: applied 0001 0002`, `migrate db/tickets/migrations: applied 0001 0002`.
+5. Spec: additions approved with the brief and recorded in TD §3.1/§3.3 (D18): guards `posting_same_transaction`, `posting_currency`, `resolution_of_pending`, `resolution_of_complete_hold`, `resolution_amount`; `reject_truncate`; column-level INSERT; `ledger.lock_accounts`. INV unchanged.
+6. Decisions during the item: D11 `lock_accounts` and D13 baseline test (owner, before approval); header comment fix (owner, with `ok tests`); D20 after G5 round 1: one guard in `resolutions_apply`, `0002` edited in place because it never left this branch (owner), minor findings delegated to the writer; `M3_OwnerCannotRewriteLedger` runs serially (Surprises).
+7. Review (G5, `reviewer`, 2 rounds):
+   - Round 1, CHANGES NEEDED. Blocker (INV M2, TD §3.2): a resolution inserted before the hold's postings passed the guards (`held` NULL) and released nothing; reproduced by the writer; fixed by `resolution_of_complete_hold` (5e58a77). Minor: E32 lock strength untested and `HoldsUntilCommit` ambiguous; race row "A rolls back" untested; D9 EXECUTE untested; D8/`doc.go` wording (the owner can disable triggers); P1-06 insertion-order note. All resolved (6b0b4c2 → c9b5482).
+   - Round 2, APPROVE. Blocker closed in both orderings; adjacent NULL cases spiked (also REPEATABLE READ: the foreign key stops the insert). 2 cosmetic minors: P1-06 note extended in NOW.md; the stale NOW.md header is fixed at handoff; the Test map row order (`M6_ConcurrentDuplicateSucceedsAfterRollback` listed after the Locks rows) is left as is.
+8. Follow-ups:
+   - P1-06: `Flush` inserts a resolution before the resolving entry's postings (TD §3.3 order), and rejects or documents creating and resolving one hold in the same batch (`resolution_of_complete_hold`); decides the sqlc location (open question).
+   - P1-07: how rows leave `ledger.unsealed` (proposal: AFTER INSERT trigger on `seals`, D10).
+   - P1-14: drift checks for `pg_trigger.tgenabled`, trigger and function definitions and privileges (the owner can disable triggers).
+   - P2-02: `EXPIRED` only after `pending_expires_at`.
+   - Next item: P1-06 Ledger kit Go API (depends on P1-05).
