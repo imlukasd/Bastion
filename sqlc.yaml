@@ -1,0 +1,24 @@
+# sqlc configuration (AD-15, E16; P1-06 brief D2–D4). Regenerate with `task gen`;
+# `task check` runs `sqlc diff` and fails on stale generated code.
+version: "2"
+sql:
+  # Ledger kit: one schema for both products (db/pay and db/tickets hold the
+  # same 0002_ledger.sql except the app role; TestMigrations_LedgerIdentical).
+  - engine: postgresql
+    schema: db/pay/migrations
+    queries: internal/kit/ledger/queries.sql
+    gen:
+      go:
+        package: ledgerdb
+        out: internal/kit/ledger/internal/ledgerdb
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        overrides:
+          - db_type: uuid
+            go_type: {import: "uuid", type: "UUID"}
+          - db_type: uuid
+            nullable: true
+            go_type: {import: "uuid", type: "UUID", pointer: true}
+          - db_type: timestamptz
+            nullable: true
+            go_type: {import: "time", type: "Time", pointer: true}

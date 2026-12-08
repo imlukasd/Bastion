@@ -1,4 +1,4 @@
-// Command check runs the baseline behind `task check`: build, vet,
+// Command check runs the baseline behind `task check`: build, vet, sqlc diff,
 // golangci-lint, govulncheck, unit tests and the plan check. Steps run in
 // order and stop at the first failure; only a failure prints its output, and
 // a green run prints "check OK".
@@ -39,6 +39,7 @@ func baseline() []step {
 	return []step{
 		{"build", []string{"go", "build", "./..."}},
 		{"vet", []string{"go", "vet", "./..."}},
+		{"sqlc", []string{"go", "tool", "-modfile=tools.mod", "sqlc", "diff"}},
 		{"lint", []string{"go", "tool", "-modfile=tools.mod", "golangci-lint", "run", "./..."}},
 		{"vuln", []string{"go", "tool", "-modfile=tools.mod", "govulncheck", "./..."}},
 		{"unit", []string{"go", "test", "-short", "./..."}},
