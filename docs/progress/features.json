@@ -229,9 +229,42 @@
       "depends_on": ["P1-03", "P1-05"],
       "done_when": "The TD §3.3 API: one Batch per transaction; Flush validates sum = 0 and two-legged holds, resolves shards and lazy owner accounts, locks all accounts once ORDER BY id FOR UPDATE, inserts sorted by account, inserts unsealed, maps 23514 to ErrBoundViolated and 23505 to ErrAlreadyPosted; a hold resolves once (POSTED <= held, VOIDED, EXPIRED) and a second resolution returns ErrAlreadyResolved. Integration tests cover each path.",
       "verify": ["go test ./internal/kit/ledger/..."],
-      "status": "in_progress",
+      "status": "done",
       "owner": "Claude",
-      "evidence": null
+      "evidence": {
+        "date": "2026-12-08",
+        "commit": "cb52ddc",
+        "results": [
+          {"command": "go test ./internal/kit/ledger/...", "outcome": "pass", "output": "ok github.com/imlukasd/Bastion/internal/kit/ledger 5.535s (-count=1; 226 tests and subtests PASS with -v, 0 FAIL)"}
+        ],
+        "mutations": [
+          "validate.go:64 Σ = 0 check removed → TestM1_FlushValidatesBeforeAnyWrite/unbalanced FAIL; restored",
+          "validate.go:50 pending two-postings check removed → TestM1_FlushValidatesBeforeAnyWrite/pending_three_postings FAIL; restored",
+          "validate.go:58 overflow detection replaced by plain += → TestM1_FlushValidatesBeforeAnyWrite/sum_overflow FAIL; restored",
+          "errors.go:55 within_bound → ErrBoundViolated mapping removed → Batch_M4FlushMapsBoundViolation, BatchRace_M4ConcurrentFlushesCannotOverdraw FAIL; restored",
+          "errors.go:57 entries_kind_reference_id_key → ErrAlreadyPosted mapping removed → Batch_M6FlushMapsDuplicateEntry, BatchRace_M6ConcurrentDuplicateEntries FAIL; restored",
+          "errors.go:59 pending_resolutions_pkey → ErrAlreadyResolved mapping removed survived: equivalent, unreachable behind the D12 check (planned in the brief)",
+          "batch.go:161 D12 check removed → Batch_SecondResolutionReturnsErrAlreadyResolved FAIL; moved before lock_accounts → BatchRace_ConcurrentResolutionsResolveOnce FAIL; restored",
+          "batch.go:359 postings inserted before resolutions → Batch_M4ResolveFullyHeldBoundedAccount FAIL; restored",
+          "batch.go:321 lock_accounts removed from Flush / moved after the inserts (2 mutants) → BatchRace_FlushLocksEveryAccountBeforeFirstWrite FAIL; restored",
+          "ledgerdb/queries.sql.go:276 Lock reads accounts without lock_accounts → BatchRace_LockHoldsUntilCommit FAIL; restored",
+          "batch.go:325 locked-set coverage check removed → Batch_LockedBatchPostsOnlyToLockedAccounts FAIL; restored",
+          "batch.go:273 locked batch creates lazy accounts / decides by reference (2 mutants) → Batch_LockedBatchDecidesByAccountID FAIL; restored",
+          "accounts.go:123 AnyShard after Lock uses the batch-id hash → Batch_LockedBatchAnyShardUsesLockedShard FAIL; restored",
+          "accounts.go:177 AnyShard always shard 0 / per entry (2 mutants) → Batch_ShardAnyShardOnePerBatch FAIL; restored",
+          "accounts.go:192 lazy creation removed → Batch_LazyOwnerAccountCreatedOnFirstUse FAIL; restored",
+          "batch.go:204 POSTED ≤ held Go check removed → Batch_ResolvePostedAboveHeldRejected FAIL; restored",
+          "batch.go:369 InsertUnsealed removed → Batch_FlushInsertsUnsealed FAIL; restored",
+          "ledgerdb/queries.sql.go:163 postings ORDER BY removed → Batch_FlushInsertsPostingsSortedByAccount FAIL; ordinal → entry id survived: equivalent while UUIDv7 ids increase (planned); restored",
+          "accounts.go:60 OpenAccount mismatch check removed → Batch_OpenAccountIsIdempotent FAIL; restored",
+          "accounts.go:42 lazy-class shard 0 and bound check removed → Batch_OpenAccountKeepsBoundedAccountsUnsharded FAIL; restored",
+          "accounts.go:50 bounded-account sibling check removed → Batch_OpenAccountKeepsBoundedAccountsUnsharded FAIL; restored",
+          "accounts.go:47 advisory lock before the sibling check removed → BatchRace_ConcurrentOpenAccountsKeepBoundUnsharded FAIL; restored"
+        ],
+        "review": "reviewer round 1 CHANGES NEEDED (2 majors: bounded accounts sharded across rows and lazy classes opened without their bound, INV M4; locked-batch reference check untested, E32; 6 minor; all fixed in ebba3f0), round 2 APPROVE (1 major: AnyShard after Lock(shard k) failed at random, fixed in cb52ddc; 4 minor fixed)",
+        "report": "docs/briefs/completed/P1-06-ledger-go-api.md",
+        "approved_by": "Lukas"
+      }
     },
     {
       "id": "P1-07",
