@@ -22,7 +22,9 @@ import (
 // refuses a shard beside a bounded shard 0 and a bounded shard 0 beside other
 // shards, under an advisory lock of (code, owner, currency) held to commit. A
 // lazy class opens only shard 0, with the class's bound. Call it in a
-// transaction that locks nothing else, or before the first lock.
+// READ COMMITTED transaction (AD-09), so the check sees a shard committed
+// while it waited, that locks nothing else or before its first lock; open
+// several accounts in a fixed order.
 func (s *Service) OpenAccount(ctx context.Context, tx pgx.Tx, ref AccountRef, lowerBound *int64) (uuid.UUID, error) {
 	if err := validateRef(ref); err != nil {
 		return uuid.UUID{}, err
@@ -111,17 +113,19 @@ func (b *Batch) accountID(ctx context.Context, q *ledgerdb.Queries, r AccountRef
 
 // existingAccount returns the id of the account r names without creating
 // one: a batch that called Lock creates no account after its lock (brief D6),
-// so a reference that names no account cannot be locked.
+// so a reference that names no account cannot be locked. AnyShard resolves
+// to the lowest locked shard of the account.
 func (b *Batch) existingAccount(ctx context.Context, q *ledgerdb.Queries, r AccountRef) (uuid.UUID, error) {
 	if id, ok := b.accounts[r]; ok {
 		return id, nil
 	}
 	if r.Shard == AnyShard {
-		id, err := b.anyShard(ctx, q, r)
-		if errors.Is(err, ErrUnknownAccount) {
-			return uuid.UUID{}, fmt.Errorf("%w: %w", ErrNotLocked, err)
+		id, err := b.lockedShard(ctx, q, r)
+		if err != nil {
+			return uuid.UUID{}, err
 		}
-		return id, err
+		b.remember(r, id)
+		return id, nil
 	}
 	row, err := q.FindAccount(ctx, findParams(r))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -131,7 +135,23 @@ func (b *Batch) existingAccount(ctx context.Context, q *ledgerdb.Queries, r Acco
 	if err != nil {
 		return uuid.UUID{}, fmt.Errorf("ledger: find account %s: %w", r.Code, mapError(err))
 	}
+	b.remember(r, row.ID)
 	return row.ID, nil
+}
+
+// lockedShard returns the lowest shard of r's account that this batch locked
+// (brief D6, review round 2), or ErrNotLocked when it locked none.
+func (b *Batch) lockedShard(ctx context.Context, q *ledgerdb.Queries, r AccountRef) (uuid.UUID, error) {
+	shards, err := q.ListShards(ctx, ledgerdb.ListShardsParams{Code: r.Code, OwnerID: ownerParam(r.Owner), Currency: r.Currency})
+	if err != nil {
+		return uuid.UUID{}, fmt.Errorf("ledger: shards of %s: %w", r.Code, mapError(err))
+	}
+	for _, sh := range shards {
+		if b.lockedIDs[sh.ID] {
+			return sh.ID, nil
+		}
+	}
+	return uuid.UUID{}, fmt.Errorf("%w: no shard of %s (%s, owner %s) was locked", ErrNotLocked, r.Code, r.Currency, r.Owner)
 }
 
 // remember caches a resolved reference for the rest of the batch.

@@ -132,6 +132,7 @@ func (b *Batch) Resolve(pendingID uuid.UUID, o Outcome, amount int64, kind strin
 // are reported before any entry is written. A database error (ErrBoundViolated,
 // ErrAlreadyPosted, …) aborts the transaction: callers that continue after a
 // bound flush on a savepoint (tx.Begin) and roll it back (brief D18).
+// The ErrAlreadyResolved check after the locks needs READ COMMITTED (AD-09).
 func (b *Batch) Flush(ctx context.Context) ([]uuid.UUID, error) {
 	if b.flushed {
 		return nil, fmt.Errorf("%w: Flush after Flush", ErrBatchUsed)
