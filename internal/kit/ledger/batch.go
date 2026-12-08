@@ -22,9 +22,10 @@ type Batch struct {
 	tx  pgx.Tx
 	id  uuid.UUID // picks the shard of AnyShard references (brief D5)
 
-	ops     []op // Post and Resolve calls, in call order
-	flushed bool // Flush was called: every later call fails (D16)
-	locked  bool // Lock was called: Flush writes only to the locked accounts (D6)
+	ops       []op // Post and Resolve calls, in call order
+	flushed   bool // Flush was called: every later call fails (D16)
+	lockTried bool // Lock was called: a second call fails
+	locked    bool // Lock succeeded: Flush writes only to the locked accounts (D6)
 
 	accounts  map[AccountRef]uuid.UUID // resolved references
 	lockedIDs map[uuid.UUID]bool       // the accounts Lock locked
@@ -49,7 +50,7 @@ type resolution struct {
 // refs as given. It runs at most once per batch, and the batch then writes
 // only to the accounts it locked (brief D6); missing lazy accounts are created.
 func (b *Batch) Lock(ctx context.Context, refs ...AccountRef) (map[AccountRef]Balance, error) {
-	if b.flushed || b.locked {
+	if b.flushed || b.lockTried {
 		return nil, fmt.Errorf("%w: Lock after Lock or Flush", ErrBatchUsed)
 	}
 	if len(refs) == 0 {
@@ -60,7 +61,7 @@ func (b *Batch) Lock(ctx context.Context, refs ...AccountRef) (map[AccountRef]Ba
 			return nil, err
 		}
 	}
-	b.locked = true
+	b.lockTried = true
 	q := ledgerdb.New(b.tx)
 	byRef := make(map[AccountRef]uuid.UUID, len(refs))
 	for _, r := range refs {
@@ -74,6 +75,7 @@ func (b *Batch) Lock(ctx context.Context, refs ...AccountRef) (map[AccountRef]Ba
 	if err != nil {
 		return nil, err
 	}
+	b.locked = true
 	b.lockedIDs = make(map[uuid.UUID]bool, len(rows))
 	balances := make(map[AccountRef]Balance, len(refs))
 	for r, id := range byRef {
@@ -262,17 +264,14 @@ func (b *Batch) plan(ctx context.Context, q *ledgerdb.Queries, holds map[uuid.UU
 	return w, nil
 }
 
-// postingAccount resolves a posting's reference. A batch that called Lock
-// uses only the references Lock resolved (brief D6): anything else would need
-// a second, out-of-order lock.
+// postingAccount resolves a posting's reference. After a Lock it only looks
+// accounts up and lockFor decides by id (brief D6): creating one would take a
+// lock outside the single ordered lock.
 func (b *Batch) postingAccount(ctx context.Context, q *ledgerdb.Queries, r AccountRef) (uuid.UUID, error) {
-	if !b.locked {
-		return b.accountID(ctx, q, r)
+	if b.locked {
+		return b.existingAccount(ctx, q, r)
 	}
-	if id, ok := b.accounts[r]; ok {
-		return id, nil
-	}
-	return uuid.UUID{}, fmt.Errorf("%w: %s (owner %s, shard %d) was not passed to Lock", ErrNotLocked, r.Code, r.Owner, r.Shard)
+	return b.accountID(ctx, q, r)
 }
 
 // addResolution adds a resolution and, for POSTED, its resolving entry: the
@@ -307,6 +306,7 @@ func (w *writes) addEntry(id uuid.UUID, kind, phase, currency, referenceType str
 func (w *writes) addPosting(entry uuid.UUID, seq int16, account uuid.UUID, amount int64) {
 	w.accounts = append(w.accounts, account)
 	p := &w.postings
+	p.Ordinals = append(p.Ordinals, int32(len(p.EntryIds))) // call order within an account (D11)
 	p.EntryIds = append(p.EntryIds, entry)
 	p.Seqs = append(p.Seqs, seq)
 	p.AccountIds = append(p.AccountIds, account)

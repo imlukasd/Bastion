@@ -17,8 +17,12 @@ import (
 // lowerBound, or returns the existing one when it has the same side and
 // bound (ErrAccountMismatch otherwise). It is how accounts with per-owner
 // bounds or shards, and system accounts, come to exist (brief D7, D8).
-// Call it in a transaction that locks nothing else, or before the first lock:
-// the insert can wait on a concurrent insert of the same account.
+//
+// A bounded account has no other shard (TD §3.4, INV M4): OpenAccount
+// refuses a shard beside a bounded shard 0 and a bounded shard 0 beside other
+// shards, under an advisory lock of (code, owner, currency) held to commit. A
+// lazy class opens only shard 0, with the class's bound. Call it in a
+// transaction that locks nothing else, or before the first lock.
 func (s *Service) OpenAccount(ctx context.Context, tx pgx.Tx, ref AccountRef, lowerBound *int64) (uuid.UUID, error) {
 	if err := validateRef(ref); err != nil {
 		return uuid.UUID{}, err
@@ -33,7 +37,17 @@ func (s *Service) OpenAccount(ctx context.Context, tx pgx.Tx, ref AccountRef, lo
 	if !ok {
 		return uuid.UUID{}, fmt.Errorf("%w: no class for code %s", ErrUnknownAccount, ref.Code)
 	}
+	if class.Lazy && (ref.Shard != 0 || !sameBound(lowerBound, class.LowerBound)) {
+		return uuid.UUID{}, fmt.Errorf("%w: lazy class %s opens shard 0 with bound %s, got shard %d with bound %s",
+			ErrInvalid, ref.Code, boundString(class.LowerBound), ref.Shard, boundString(lowerBound))
+	}
 	q := ledgerdb.New(tx)
+	if err := q.LockAccountKey(ctx, accountKey(ref)); err != nil {
+		return uuid.UUID{}, fmt.Errorf("ledger: lock account key %s: %w", ref.Code, mapError(err))
+	}
+	if err := checkSiblings(ctx, q, ref, lowerBound); err != nil {
+		return uuid.UUID{}, err
+	}
 	if err := createAccount(ctx, q, ref, class.NormalSide, lowerBound); err != nil {
 		return uuid.UUID{}, err
 	}
@@ -46,6 +60,32 @@ func (s *Service) OpenAccount(ctx context.Context, tx pgx.Tx, ref AccountRef, lo
 			ErrAccountMismatch, ref.Code, row.NormalSide, boundString(row.LowerBound), class.NormalSide, boundString(lowerBound))
 	}
 	return row.ID, nil
+}
+
+// checkSiblings refuses to open a shard beside a bounded shard 0, or a
+// bounded shard 0 beside other shards (brief D8). The caller holds the
+// account key's advisory lock, so a concurrent OpenAccount cannot slip in.
+func checkSiblings(ctx context.Context, q *ledgerdb.Queries, ref AccountRef, lowerBound *int64) error {
+	shards, err := q.ListShards(ctx, ledgerdb.ListShardsParams{Code: ref.Code, OwnerID: ownerParam(ref.Owner), Currency: ref.Currency})
+	if err != nil {
+		return fmt.Errorf("ledger: shards of %s: %w", ref.Code, mapError(err))
+	}
+	for _, sh := range shards {
+		switch {
+		case sh.Shard == ref.Shard:
+		case lowerBound != nil:
+			return fmt.Errorf("%w: bounded %s cannot have shard %d beside it (TD §3.4)", ErrInvalid, ref.Code, sh.Shard)
+		case sh.Shard == 0 && sh.LowerBound != nil:
+			return fmt.Errorf("%w: %s shard 0 is bounded, so it has no shard %d (TD §3.4)", ErrInvalid, ref.Code, ref.Shard)
+		}
+	}
+	return nil
+}
+
+// accountKey names (code, owner, currency) for the advisory lock; a system
+// account's owner is the zero UUID.
+func accountKey(r AccountRef) string {
+	return r.Code + "|" + r.Owner.String() + "|" + r.Currency
 }
 
 // accountID returns the id of the account r names, resolving AnyShard to the
@@ -65,11 +105,41 @@ func (b *Batch) accountID(ctx context.Context, q *ledgerdb.Queries, r AccountRef
 	if err != nil {
 		return uuid.UUID{}, err
 	}
+	b.remember(r, id)
+	return id, nil
+}
+
+// existingAccount returns the id of the account r names without creating
+// one: a batch that called Lock creates no account after its lock (brief D6),
+// so a reference that names no account cannot be locked.
+func (b *Batch) existingAccount(ctx context.Context, q *ledgerdb.Queries, r AccountRef) (uuid.UUID, error) {
+	if id, ok := b.accounts[r]; ok {
+		return id, nil
+	}
+	if r.Shard == AnyShard {
+		id, err := b.anyShard(ctx, q, r)
+		if errors.Is(err, ErrUnknownAccount) {
+			return uuid.UUID{}, fmt.Errorf("%w: %w", ErrNotLocked, err)
+		}
+		return id, err
+	}
+	row, err := q.FindAccount(ctx, findParams(r))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.UUID{}, fmt.Errorf("%w: %s (owner %s, shard %d) does not exist; a locked batch creates no account",
+			ErrNotLocked, r.Code, r.Owner, r.Shard)
+	}
+	if err != nil {
+		return uuid.UUID{}, fmt.Errorf("ledger: find account %s: %w", r.Code, mapError(err))
+	}
+	return row.ID, nil
+}
+
+// remember caches a resolved reference for the rest of the batch.
+func (b *Batch) remember(r AccountRef, id uuid.UUID) {
 	if b.accounts == nil {
 		b.accounts = make(map[AccountRef]uuid.UUID)
 	}
 	b.accounts[r] = id
-	return id, nil
 }
 
 // anyShard picks shard fnv64a(batch id) mod N among the account's existing
