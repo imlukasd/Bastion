@@ -15,6 +15,26 @@ Template:
 
 ---
 
+## 2026-12-08 — P1-06 Ledger kit: Go API (Batch Lock, Post, Resolve, Flush) — Claude with Lukas
+
+- Done:
+  - `internal/kit/ledger`: `Service`/`Class`/`OpenAccount`, `Batch` (`Lock`, `Post`, `Resolve`, `Flush`), Go validation (`ErrInvalid` before any write), error mapping by constraint name, `AnyShard` per batch, lazy owner accounts.
+  - sqlc v1.31.1 pinned in `tools.mod` (new tool dependency, E39: typed SQL without an ORM, AD-15; several indirect `tools.sum` bumps came with it); `sqlc.yaml`, `task gen`, `sqlc diff` in `task check`; generated code in `internal/kit/ledger/internal/ledgerdb` (E16).
+  - TD §3.3, ENGINEERING E16 and AGENTS.md updated.
+- Verified:
+  - At cb52ddc: `go test ./internal/kit/ledger/...` → ok 5.5s (226 PASS with -v); `task check` → `check OK`; `task test` (`-race`) → 10 packages ok; `-race -count=20` on BatchRace → ok 83.5s.
+  - G4: 28 mutants (21, then 6 in round 1, 1 in round 2): 25 killed, 2 planned equivalents (`pending_resolutions_pkey` mapping; ordinal vs entry id), 1 obsolete (the reference check in `postingAccount`, removed by the round 1 fix).
+  - G5: round 1 CHANGES NEEDED (2 majors, 6 minors), round 2 APPROVE (1 major, 4 minors); all fixed. Owner approved 2026-12-08.
+- Not done / next: P1-07 sealer or P1-08 property tests.
+- Decisions: brief D1–D21 (docs/briefs/completed/P1-06-ledger-go-api.md); owner: sqlc now, shard per batch, Class + OpenAccount; review fixes (advisory lock + sibling check, decide by id, lowest locked shard). Tests added after the test lock in 0b3f1d7 and 8281d6b with those decisions.
+- Surprises:
+  - `owner_id IS NOT DISTINCT FROM $x` never uses the unique index (seq scan on 200k rows); the OR form does.
+  - `bounded_accounts_unsharded` checks one row only, so `OpenAccount` must enforce it across shards (round 1).
+  - sqlc cannot unnest several arrays in one call nor type a nullable `uuid[]`: per-column unnests and `NULLIF` with the zero UUID.
+  - Testcontainers start-up failed in several `-count=20` runs (new message: `invalid body length`).
+
+---
+
 ## 2026-12-07 — P1-05 Ledger kit: schema, triggers and privileges — Claude with Lukas
 
 - Done:

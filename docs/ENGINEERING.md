@@ -40,7 +40,7 @@ Priorities, in order: **correct** (invariants hold under concurrency and failure
 
 | ID | Rule | Enforced by |
 | --- | --- | --- |
-| E16 | SQL lives in `db/<product>/queries/*.sql` and is generated with sqlc. No SQL built from strings, no ORM (AD-15). | review |
+| E16 | SQL lives in `db/<product>/queries/*.sql` and is generated with sqlc. A kit's SQL lives in its package (`internal/kit/<kit>/queries.sql`) and is generated into `internal/kit/<kit>/internal/<kit>db`. No SQL built from strings, no ORM (AD-15). | review |
 | E17 | **Lock, then mutate, then post**: row locks in the product's lock order (Pay TD §18.1, Tickets TD §28.1), then the changes, then exactly one ledger `Batch.Flush` per transaction. | CC tests, review |
 | E18 | State changes are guarded: `UPDATE … SET status = $new WHERE id = $id AND status IN (…)`, and the code checks the affected rows (sqlc `:execrows` or `:one`). Zero rows is a stale transition: counted, not an error (TD §5). | review |
 | E19 | No network call inside a database transaction; external calls follow the three-phase template (TD §6.1). | review |

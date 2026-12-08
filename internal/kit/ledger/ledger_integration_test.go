@@ -41,7 +41,8 @@ func TestLedger(t *testing.T) {
 		{name: "pay", appRole: dbtest.PayApp, ownerURL: pg.PayOwnerURL, appURL: pg.PayAppURL},
 		{name: "tickets", appRole: dbtest.TicketsApp, ownerURL: pg.TicketsOwnerURL, appURL: pg.TicketsAppURL},
 	}
-	cases := slices.Concat(schemaCases(), balanceCases(), privilegeCases(), lockCases(), raceCases())
+	cases := slices.Concat(schemaCases(), balanceCases(), privilegeCases(), lockCases(), raceCases(),
+		batchCases(), batchRaceCases())
 	for _, p := range products {
 		t.Run(p.name, func(t *testing.T) {
 			t.Parallel()

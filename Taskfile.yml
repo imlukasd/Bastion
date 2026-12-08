@@ -4,9 +4,13 @@ silent: true
 
 tasks:
   check:
-    desc: "Baseline: build, vet, golangci-lint, govulncheck, unit tests (-short), plan check; prints failures only"
+    desc: "Baseline: build, vet, sqlc diff, golangci-lint, govulncheck, unit tests (-short), plan check; prints failures only"
     cmds:
       - go run ./scripts/check
+  gen:
+    desc: "Regenerate sqlc code from queries.sql files and migrations (sqlc.yaml)"
+    cmds:
+      - go tool -modfile=tools.mod sqlc generate
   test:
     desc: "Full suite with the race detector (TD §34.1)"
     cmds:
