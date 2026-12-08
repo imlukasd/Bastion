@@ -14,6 +14,7 @@ func TestBaseline_Steps(t *testing.T) {
 	want := []step{
 		{"build", []string{"go", "build", "./..."}},
 		{"vet", []string{"go", "vet", "./..."}},
+		{"sqlc", []string{"go", "tool", "-modfile=tools.mod", "sqlc", "diff"}},
 		{"lint", []string{"go", "tool", "-modfile=tools.mod", "golangci-lint", "run", "./..."}},
 		{"vuln", []string{"go", "tool", "-modfile=tools.mod", "govulncheck", "./..."}},
 		{"unit", []string{"go", "test", "-short", "./..."}},

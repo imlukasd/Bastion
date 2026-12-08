@@ -4,7 +4,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 - **Updated:** 2026-12-08, Claude with Lukas (P1-06 started)
 - **Phase:** 1 Foundations, in progress (5/15 done)
-- **Active item:** P1-06 Ledger kit: Go API (critical; brief approved 2026-12-08, writing tests)
+- **Active item:** P1-06 Ledger kit: Go API (critical; tests approved 2026-12-08, implementing)
 - **Branch:** item/P1-06-ledger-go-api
 
 ## State
@@ -21,7 +21,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 ## Next step
 
-1. G2: write the tests of the brief's Test map (docs/briefs/active/P1-06-ledger-go-api.md) with compiling stubs from its Contracts, plus the `sqlc` step in scripts/check/main_test.go; run them, show they fail for the right reason, wait for `ok tests`. Integration tests need Docker (WSL integration on).
+1. Implement Steps 1–7 of docs/briefs/active/P1-06-ledger-go-api.md (Executor: strong), from Step 1 (sqlc v1.31.1 in tools.mod, sqlc.yaml, `task gen`, `sqlc` baseline step). Tests are locked (`test(P1-06)` commit); commit `feat(P1-06): …` after each green step and record Progress.
 
 ## Open questions (owner decides)
 

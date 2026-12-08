@@ -338,6 +338,7 @@ Stop and report instead of choosing when:
 - an archtest or lint rule rejects the generated package.
 
 ## Progress
+- 2026-12-08 — G2 written (strong): unit tests (batch_test.go), 18 integration and 5 race cases (batch_integration_test.go, batch_race_integration_test.go), the `sqlc` step in scripts/check/main_test.go; stubs from Contracts (ledger.go, batch.go, errors.go). `go test -short ./internal/kit/ledger/ ./scripts/check/` → FAIL (stubs: `not implemented`, no `sqlc` step); `go test -run TestLedger ./internal/kit/ledger/` → 46 Batch cases FAIL on the stubs, P1-05 cases pass; lint 0 issues. Owner: `ok tests`. Added `TestBalance_Available` (TD §3.2) beyond the Test map.
 
 ## Surprises
 
