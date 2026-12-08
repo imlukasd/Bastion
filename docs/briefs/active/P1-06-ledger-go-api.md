@@ -375,3 +375,59 @@ Stop and report instead of choosing when:
 - Step 6 (implementation detail within D14/D6): `validateEntry` also rejects more than 32 767 postings (`postings.seq` is `smallint`). In a batch that called `Lock`, a posting must use a reference that was passed to `Lock`; a different reference to the same account (e.g. `AnyShard` vs its concrete shard) is `ErrNotLocked` without a database lookup, so `ErrNotLocked` never creates a lazy account first. Superseded by D6 rounds 1 and 2: a locked batch looks references up by id without creating accounts.
 
 ## Outcome
+
+## Item report — P1-06 Ledger kit: Go API (Batch Lock, Post, Resolve, Flush)
+
+Writer's assessment: ready for approval.
+
+0. Executor: strong (main session, no implementer runs, no stops). Skipped gates: none (critical item).
+1. Scope: `git diff --stat main...HEAD`: 26 files, +3434 −18. Core: `internal/kit/ledger/{ledger,accounts,batch,validate,errors}.go`, `queries.sql`, generated `internal/ledgerdb`; tooling `sqlc.yaml`, `tools.mod` (sqlc v1.31.1, AD-15 / E39), `Taskfile.yml` `gen`, `scripts/check` `sqlc` step. Every path is in Files (`-check` passes).
+   Tests changed after `test(P1-06)` 3a6bcb2: `0b3f1d7 test(P1-06): cover review round 1 fixes` (3 cases) and `8281d6b test(P1-06): cover anyshard after lock` (1 case), both added with the owner's review decisions; no test removed or weakened.
+2. Traceability (`done_when` clauses as numbered in Goal; tests in Test map):
+   | Clause | Test (file › name) | Result |
+   | --- | --- | --- |
+   | 1 one Batch per transaction | batch_test.go › `TestBatch_FlushesOnce`, `TestNewService_RejectsInvalidClasses`; batch_integration_test.go › `FlushPostsEntries` | pass |
+   | 2 Σ = 0, two-legged holds | batch_test.go › `TestM1_FlushValidatesBeforeAnyWrite` (16 subtests) | pass |
+   | 3 shards, lazy owner accounts | › `ShardAnyShardOnePerBatch`, `LazyOwnerAccountCreatedOnFirstUse`, `UnknownAccountRejectedBeforeWriting`, `OpenAccountIsIdempotent`, `OpenAccountKeepsBoundedAccountsUnsharded`; race › `ConcurrentOpenAccountsKeepBoundUnsharded` | pass |
+   | 4 lock all accounts once, id order | › `LockReturnsBalances`, `LockedBatchPostsOnlyToLockedAccounts`, `LockedBatchDecidesByAccountID`, `LockedBatchAnyShardUsesLockedShard`; race › `LockHoldsUntilCommit`, `FlushLocksEveryAccountBeforeFirstWrite` | pass |
+   | 5 inserts sorted by account | › `FlushInsertsPostingsSortedByAccount` | pass |
+   | 6 unsealed | › `FlushInsertsUnsealed` | pass |
+   | 7 23514 → ErrBoundViolated, 23505 → ErrAlreadyPosted | › `M4FlushMapsBoundViolation`, `M4FlushInSavepointThenContinue`, `M6FlushMapsDuplicateEntry`; race › `M4ConcurrentFlushesCannotOverdraw`, `M6ConcurrentDuplicateEntries` | pass |
+   | 8 a hold resolves once | › `ResolvePostedMovesAmount`, `ResolveVoidedAndExpiredRelease`, `ResolvePostedAboveHeldRejected`, `M4ResolveFullyHeldBoundedAccount`, `SecondResolutionReturnsErrAlreadyResolved`, `ResolveUnknownHold`; race › `ConcurrentResolutionsResolveOnce` | pass |
+   | 9 integration tests cover each path | all of the above, in both products (`TestLedger/{pay,tickets}`) | pass |
+3. Guards (each mutated once, file restored with `git checkout`; details in Progress):
+   | Guard | Invariant | Location | Test | Mutation |
+   | --- | --- | --- | --- | --- |
+   | Σ = 0 | M1 | validate.go:64 | `TestM1_…/unbalanced` | killed |
+   | hold has two postings | M1, TD §3.2 | validate.go:50 | `TestM1_…/pending_three_postings` | killed |
+   | int64 overflow of Σ | M1, E8 | validate.go:58 | `TestM1_…/sum_overflow` | killed |
+   | `within_bound` → ErrBoundViolated | M4 | errors.go:55 | `M4FlushMapsBoundViolation`, `M4ConcurrentFlushesCannotOverdraw` | killed |
+   | entries key → ErrAlreadyPosted | M6 | errors.go:57 | `M6FlushMapsDuplicateEntry`, `M6ConcurrentDuplicateEntries` | killed |
+   | D12 check after the lock | TD §3.2 | batch.go:161 | `SecondResolutionReturnsErrAlreadyResolved`, `ConcurrentResolutionsResolveOnce` | killed (removed; moved before the lock) |
+   | `pending_resolutions_pkey` mapping | TD §3.2 | errors.go:59 | — | survived: equivalent, unreachable behind D12 (planned) |
+   | resolutions before postings | M4 | batch.go:359 | `M4ResolveFullyHeldBoundedAccount` | killed |
+   | one `lock_accounts` before the first write | M4 Prevent, Pay §18.1 / Tickets §28.1 | batch.go:156, 321 | `FlushLocksEveryAccountBeforeFirstWrite` | killed (removed; moved after inserts) |
+   | `Lock` locks (FOR UPDATE) | M4 | ledgerdb/queries.sql.go:276 | `LockHoldsUntilCommit` | killed |
+   | locked batch decides by id | D6 | batch.go:273, 325 | `LockedBatchPostsOnlyToLockedAccounts`, `LockedBatchDecidesByAccountID` | killed (coverage check; lazy creation; reference instead of id) |
+   | `AnyShard` after Lock → locked shard | D6 | accounts.go:123, 150 | `LockedBatchAnyShardUsesLockedShard` | killed |
+   | shard per batch | D5 | accounts.go:177 | `ShardAnyShardOnePerBatch` | killed (always 0; per entry) |
+   | lazy creation | D7 | accounts.go:192 | `LazyOwnerAccountCreatedOnFirstUse` | killed |
+   | POSTED ≤ held in Go | TD §3.2, D14 | batch.go:204 | `ResolvePostedAboveHeldRejected` | killed |
+   | unsealed insert | TD §3.3 | batch.go:369 | `FlushInsertsUnsealed` | killed |
+   | postings sorted by account | TD §3.3 | ledgerdb/queries.sql.go:163 | `FlushInsertsPostingsSortedByAccount` | killed (ORDER BY removed); ordinal → entry id survived: equivalent while UUIDv7 increases |
+   | OpenAccount mismatch | D8 | accounts.go:60 | `OpenAccountIsIdempotent` | killed |
+   | lazy class: shard 0, class bound | M4, D8 | accounts.go:42 | `OpenAccountKeepsBoundedAccountsUnsharded` | killed |
+   | bounded account unsharded across rows | M4, TD §3.4 | accounts.go:50 | `OpenAccountKeepsBoundedAccountsUnsharded` | killed |
+   | advisory lock before the sibling check | M4, D8 | accounts.go:47 | `ConcurrentOpenAccountsKeepBoundUnsharded` | killed |
+4. Verify (on cb52ddc):
+   - `go test ./internal/kit/ledger/...` → `ok github.com/imlukasd/Bastion/internal/kit/ledger 5.535s`; `-v`: 226 PASS, 0 FAIL (70 Batch cases across pay and tickets).
+   - `task check` → `check OK`.
+   - `task test` (`-race`, full suite) → 10 packages ok.
+   - `go test -race -count=20 -run 'TestLedger/.*/BatchRace' ./internal/kit/ledger/` → ok 83.5 s (earlier runs 71.9 s, 71.4 s; failures seen only in container start-up, the known testcontainers flake in NOW.md).
+5. Spec: TD §3.3 updated in 31cd694 per Contracts › TD edit (OpenAccount, ErrNotLocked, per-batch shards, Lock rule, lazy classes); E16 gains the kit SQL location; AGENTS.md lists `task gen`. Deviation from the brief's Contracts: the owner predicate of `FindAccount`/`ListShards` (`owner_id = $x OR ($x IS NULL AND owner_id IS NULL)` instead of `IS NOT DISTINCT FROM`, which seq-scans), reported to the owner on 2026-12-08 and written into Contracts in 51715f3. No change to docs/01, 02, 04.
+6. Decisions during the item: owner decided sqlc now, shard per batch with a complete Lock, Class + OpenAccount (brief D5–D8). Review round 1 (owner): sibling checks under an advisory lock; a locked batch decides by account id and creates no account. Review round 2 (owner): `AnyShard` after `Lock` resolves to the lowest locked shard. Writer: postings carry a call ordinal (D11); a 32 767-posting cap per entry (smallint `seq`); `OpenAccount` and `Flush` need READ COMMITTED (AD-09), noted in their doc comments and Locks.
+7. Review: round 1 CHANGES NEEDED → 2 majors fixed (D8 bounds across rows, E32/D6 untested reference check), 6 minors fixed (ordinal; `locked` after success; FindAccount doc, E37; race row for concurrent OpenAccount; predicate recorded; `-race -count=20` recorded). Round 2 APPROVE with 1 major fixed (D6 `AnyShard` after `Lock(shard k)` failed at random) and 4 minors fixed (remember `AnyShard` lookups; READ COMMITTED, AD-09; advisory lock order in Locks; stale Surprises marked superseded).
+8. Follow-ups:
+   - Open (NOW.md): integration tests flake on testcontainers start-up (about 1 run in 4); `lock_timeout` spec gap (P1-03 D15).
+   - Resolved here: the P1-04 open question on where generated sqlc code lives (`internal/kit/ledger/internal/ledgerdb`, E16).
+   - Next: P1-07 Ledger sealer and chain verification, or P1-08 Ledger property tests (both critical, both depend on this item).
