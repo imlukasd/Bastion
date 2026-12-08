@@ -22,6 +22,7 @@ func batchRaceCases() []ledgerCase {
 		{name: "BatchRace_ConcurrentResolutionsResolveOnce", run: testBatchRaceConcurrentResolutionsResolveOnce},
 		{name: "BatchRace_LockHoldsUntilCommit", run: testBatchRaceLockHoldsUntilCommit},
 		{name: "BatchRace_FlushLocksEveryAccountBeforeFirstWrite", run: testBatchRaceFlushLocksEveryAccountBeforeFirstWrite},
+		{name: "BatchRace_ConcurrentOpenAccountsKeepBoundUnsharded", run: testBatchRaceConcurrentOpenAccountsKeepBoundUnsharded},
 	}
 }
 
@@ -192,4 +193,29 @@ func testBatchRaceFlushLocksEveryAccountBeforeFirstWrite(t *testing.T, p product
 	k.wantBalance(y, balance{})
 	k.wantBalance(z, balance{Posted: 1})
 	wantNoDrift(t, k.conn)
+}
+
+// Race 6 (brief D8, review round 1): a bounded shard 0 and a shard 1 of the
+// same account opened at once; the advisory lock serializes them and the
+// sibling check refuses the second.
+func testBatchRaceConcurrentOpenAccountsKeepBoundUnsharded(t *testing.T, p product) {
+	k := newKit(t, p)
+	s := openSessions(t, p)
+	merchant := ref(codeBalance)
+	shard1 := merchant
+	shard1.Shard = 1
+
+	txA := beginA(t, s)
+	if _, err := k.svc.OpenAccount(t.Context(), txA, merchant, bound(-500)); err != nil {
+		t.Fatalf("A opens the bounded shard 0: %v", err)
+	}
+	done := inB(t, s, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := k.svc.OpenAccount(ctx, tx, shard1, nil)
+		return err
+	})
+	commitA(t, txA)
+	wantErr(t, result(t, done), ledger.ErrInvalid)
+	if n := k.accountsOf(codeBalance, merchant.Owner); n != 1 {
+		t.Errorf("accounts = %d, want 1", n)
+	}
 }

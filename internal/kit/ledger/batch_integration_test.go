@@ -28,6 +28,8 @@ func batchCases() []ledgerCase {
 		{name: "Batch_OpenAccountIsIdempotent", run: testBatchOpenAccountIsIdempotent},
 		{name: "Batch_LockReturnsBalances", run: testBatchLockReturnsBalances},
 		{name: "Batch_LockedBatchPostsOnlyToLockedAccounts", run: testBatchLockedBatchPostsOnlyToLockedAccounts},
+		{name: "Batch_LockedBatchDecidesByAccountID", run: testBatchLockedBatchDecidesByAccountID},
+		{name: "Batch_OpenAccountKeepsBoundedAccountsUnsharded", run: testBatchOpenAccountKeepsBoundedAccountsUnsharded},
 		{name: "Batch_FlushInsertsPostingsSortedByAccount", run: testBatchFlushInsertsPostingsSortedByAccount},
 		{name: "Batch_FlushInsertsUnsealed", run: testBatchFlushInsertsUnsealed},
 		{name: "Batch_M4FlushMapsBoundViolation", run: testBatchM4FlushMapsBoundViolation},
@@ -99,6 +101,23 @@ func (k kit) open(r ledger.AccountRef, lowerBound *int64) uuid.UUID {
 		k.t.Fatalf("OpenAccount %+v: %v", r, err)
 	}
 	return id
+}
+
+// tryOpen opens r in its own transaction and returns OpenAccount's result.
+func (k kit) tryOpen(r ledger.AccountRef, lowerBound *int64) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := pgx.BeginFunc(k.t.Context(), k.conn, func(tx pgx.Tx) error {
+		var err error
+		id, err = k.svc.OpenAccount(k.t.Context(), tx, r, lowerBound)
+		return err
+	})
+	return id, err
+}
+
+// accountsOf counts the accounts of code and owner, every shard.
+func (k kit) accountsOf(code string, owner uuid.UUID) int {
+	k.t.Helper()
+	return count(k.t, k.conn, `SELECT count(*) FROM ledger.accounts WHERE code = $1 AND owner_id = $2`, code, owner)
 }
 
 // flushIn builds a batch on tx and flushes it.
@@ -814,4 +833,116 @@ func testBatchResolveUnknownHold(t *testing.T, p product) {
 			wantErr(t, err, ledger.ErrUnknownHold)
 		})
 	}
+}
+
+// Clause 4 (brief D6, review round 1): a batch that called Lock decides by
+// account id. The concrete shard of an account locked through AnyShard is
+// accepted; a fresh lazy account is ErrNotLocked and is not created.
+func testBatchLockedBatchDecidesByAccountID(t *testing.T, p product) {
+	k := newKit(t, p)
+	bank, incoming := ref(codeBank), ref(codeIncoming)
+	k.open(bank, nil)
+	for s := range int16(2) {
+		r := incoming
+		r.Shard = s
+		k.open(r, nil)
+	}
+	anyShard := incoming
+	anyShard.Shard = ledger.AnyShard
+	ctx := t.Context()
+
+	var locked uuid.UUID
+	var got []uuid.UUID
+	err := pgx.BeginFunc(ctx, k.conn, func(tx pgx.Tx) error {
+		b := k.svc.NewBatch(tx)
+		bal, err := b.Lock(ctx, bank, anyShard)
+		if err != nil {
+			return err
+		}
+		locked = bal[anyShard].ID
+		concrete := incoming
+		if err := tx.QueryRow(ctx, `SELECT shard FROM ledger.accounts WHERE id = $1`, locked).Scan(&concrete.Shard); err != nil {
+			return err
+		}
+		b.Post(move("test_capture", bank, concrete, 1))
+		got, err = b.Flush(ctx)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Lock(AnyShard), then a posting by the concrete shard: %v", err)
+	}
+	if acc := k.postings(got[0])[1].Account; acc != locked {
+		t.Errorf("posted to %s, locked %s", acc, locked)
+	}
+
+	fresh := ref(codeWallet)
+	err = pgx.BeginFunc(ctx, k.conn, func(tx pgx.Tx) error {
+		b := k.svc.NewBatch(tx)
+		if _, err := b.Lock(ctx, bank); err != nil {
+			return err
+		}
+		b.Post(move("test_fund", bank, fresh, 1))
+		_, err := b.Flush(ctx)
+		wantErr(t, err, ledger.ErrNotLocked)
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ledger.accounts WHERE code = $1 AND owner_id = $2`,
+			codeWallet, fresh.Owner).Scan(&n); err != nil {
+			return err
+		}
+		if n != 0 {
+			t.Errorf("ErrNotLocked created %d lazy account(s)", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("transaction after ErrNotLocked: %v", err)
+	}
+	if n := k.accountsOf(codeWallet, fresh.Owner); n != 0 {
+		t.Errorf("committed lazy accounts = %d, want 0", n)
+	}
+}
+
+// Clause 3 (brief D8, review round 1; INV M4, TD §3.4): OpenAccount keeps a
+// bounded account unsharded across rows, and lazy classes on their own bound.
+func testBatchOpenAccountKeepsBoundedAccountsUnsharded(t *testing.T, p product) {
+	k := newKit(t, p)
+	shard1 := func(r ledger.AccountRef) ledger.AccountRef {
+		r.Shard = 1
+		return r
+	}
+
+	boundedFirst := ref(codeBalance)
+	k.open(boundedFirst, bound(-500))
+	_, err := k.tryOpen(shard1(boundedFirst), nil)
+	wantErr(t, err, ledger.ErrInvalid)
+	if n := k.accountsOf(codeBalance, boundedFirst.Owner); n != 1 {
+		t.Errorf("accounts after a shard beside a bounded shard 0 = %d, want 1", n)
+	}
+
+	shardFirst := ref(codeBalance)
+	k.open(shard1(shardFirst), nil)
+	_, err = k.tryOpen(shardFirst, bound(-500))
+	wantErr(t, err, ledger.ErrInvalid)
+	if n := k.accountsOf(codeBalance, shardFirst.Owner); n != 1 {
+		t.Errorf("accounts after a bounded shard 0 beside a shard = %d, want 1", n)
+	}
+
+	unbounded := ref(codeIncoming)
+	k.open(unbounded, nil)
+	k.open(shard1(unbounded), nil)
+
+	wallet := ref(codeWallet)
+	for name, lowerBound := range map[string]*int64{"no_bound": nil, "other_bound": bound(-1)} {
+		_, err := k.tryOpen(wallet, lowerBound)
+		if !errors.Is(err, ledger.ErrInvalid) {
+			t.Errorf("lazy wallet with %s: %v, want ErrInvalid", name, err)
+		}
+	}
+	_, err = k.tryOpen(shard1(ref(codeSink)), nil)
+	wantErr(t, err, ledger.ErrInvalid)
+	if n := k.accountsOf(codeWallet, wallet.Owner); n != 0 {
+		t.Errorf("wallets after rejected opens = %d, want 0", n)
+	}
+	k.open(wallet, bound(0))
+	k.wantBalance(wallet, balance{})
 }
