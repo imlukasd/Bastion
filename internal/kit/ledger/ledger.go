@@ -2,10 +2,13 @@ package ledger
 
 import (
 	"context"
+	"fmt"
 	"time"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/imlukasd/Bastion/internal/platform/ids"
 )
 
 // Side is an account's normal side (TD §3.1).
@@ -49,9 +52,13 @@ type Balance struct {
 	LowerBound *int64 // nil: unbounded
 }
 
-// Available is TD §3.2 available(a).
+// Available is TD §3.2 available(a): outgoing holds reduce it, incoming
+// holds never add to it.
 func (b Balance) Available() int64 {
-	return 0
+	if b.NormalSide == Credit {
+		return -b.Posted - b.PendingDr
+	}
+	return b.Posted - b.PendingCr
 }
 
 // Class describes the accounts of one code (brief D7).
@@ -82,10 +89,23 @@ type Service struct {
 	classes map[string]Class
 }
 
-// NewService returns a ledger with the given account classes.
+// NewService returns a ledger with the given account classes. A code
+// appears once; the side is Debit or Credit; only lazy classes carry a
+// lower bound (the others get theirs from OpenAccount).
 func NewService(classes ...Class) (*Service, error) {
 	s := &Service{classes: make(map[string]Class, len(classes))}
 	for _, c := range classes {
+		switch {
+		case c.Code == "":
+			return nil, fmt.Errorf("%w: class without code", ErrInvalid)
+		case c.NormalSide != Debit && c.NormalSide != Credit:
+			return nil, fmt.Errorf("%w: class %s has normal side %q", ErrInvalid, c.Code, c.NormalSide)
+		case c.LowerBound != nil && !c.Lazy:
+			return nil, fmt.Errorf("%w: class %s has a lower bound but is not lazy", ErrInvalid, c.Code)
+		}
+		if _, dup := s.classes[c.Code]; dup {
+			return nil, fmt.Errorf("%w: class %s declared twice", ErrInvalid, c.Code)
+		}
 		s.classes[c.Code] = c
 	}
 	return s, nil
@@ -96,7 +116,9 @@ func (s *Service) OpenAccount(ctx context.Context, tx pgx.Tx, ref AccountRef, lo
 	return uuid.UUID{}, errNotImplemented
 }
 
-// NewBatch starts the batch of one transaction (TD §3.3).
+// NewBatch starts the batch of one transaction (TD §3.3). Use one batch per
+// transaction, flushed last, after the caller's own locks (E17); this is a
+// convention, not enforced (brief D17).
 func (s *Service) NewBatch(tx pgx.Tx) *Batch {
-	return &Batch{svc: s, tx: tx}
+	return &Batch{svc: s, tx: tx, id: ids.New()}
 }
