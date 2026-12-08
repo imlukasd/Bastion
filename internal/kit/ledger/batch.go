@@ -9,8 +9,10 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/imlukasd/Bastion/internal/kit/ledger/internal/ledgerdb"
+	"github.com/imlukasd/Bastion/internal/platform/ids"
 )
 
 // Batch collects the entries and resolutions of one transaction and writes
@@ -123,6 +125,11 @@ func (b *Batch) Resolve(pendingID uuid.UUID, o Outcome, amount int64, kind strin
 // Flush validates the batch, locks every account it touches once in id
 // order, writes entries, resolutions, postings (sorted by account) and
 // unsealed rows, and returns the ids of the entries in call order (TD §3.3).
+//
+// Validation, unknown accounts and holds, ErrNotLocked and ErrAlreadyResolved
+// are reported before any entry is written. A database error (ErrBoundViolated,
+// ErrAlreadyPosted, …) aborts the transaction: callers that continue after a
+// bound flush on a savepoint (tx.Begin) and roll it back (brief D18).
 func (b *Batch) Flush(ctx context.Context) ([]uuid.UUID, error) {
 	if b.flushed {
 		return nil, fmt.Errorf("%w: Flush after Flush", ErrBatchUsed)
@@ -134,5 +141,233 @@ func (b *Batch) Flush(ctx context.Context) ([]uuid.UUID, error) {
 	if err := validateOps(b.ops); err != nil {
 		return nil, err
 	}
-	return nil, errNotImplemented
+	q := ledgerdb.New(b.tx)
+	holds, err := readHolds(ctx, q, b.ops)
+	if err != nil {
+		return nil, err
+	}
+	w, err := b.plan(ctx, q, holds)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.lockFor(ctx, q, w.accounts); err != nil {
+		return nil, err
+	}
+	// After the locks: a concurrent resolver of the same hold has committed by
+	// now, and READ COMMITTED shows its row to this statement (brief D12).
+	if err := checkUnresolved(ctx, q, w.resolutions.PendingEntryIds); err != nil {
+		return nil, err
+	}
+	if err := w.insert(ctx, q); err != nil {
+		return nil, err
+	}
+	return w.ids, nil
+}
+
+// hold is a pending entry a batch resolves: its currency and reference type
+// (copied to a resolving entry) and the accounts of its two postings.
+type hold struct {
+	currency, referenceType string
+	debit, credit           uuid.UUID // the accounts of its + and − postings
+	held                    int64
+}
+
+// readHolds reads the holds the batch resolves. A target that is not a
+// pending entry is ErrUnknownHold; POSTED above the held amount is
+// ErrInvalid (TD §3.2), both before any write.
+func readHolds(ctx context.Context, q *ledgerdb.Queries, ops []op) (map[uuid.UUID]hold, error) {
+	var targets []uuid.UUID
+	for _, o := range ops {
+		if o.res != nil {
+			targets = append(targets, o.res.hold)
+		}
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	rows, err := q.HoldPostings(ctx, targets)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: read holds: %w", mapError(err))
+	}
+	holds := holdsByID(rows)
+	for _, o := range ops {
+		if o.res == nil {
+			continue
+		}
+		h, ok := holds[o.res.hold]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s is not a pending entry", ErrUnknownHold, o.res.hold)
+		}
+		if o.res.amount > h.held {
+			return nil, fmt.Errorf("%w: POSTED %d of hold %s, held %d", ErrInvalid, o.res.amount, o.res.hold, h.held)
+		}
+	}
+	return holds, nil
+}
+
+// holdsByID groups the two postings of each hold.
+func holdsByID(rows []ledgerdb.HoldPostingsRow) map[uuid.UUID]hold {
+	holds := make(map[uuid.UUID]hold, len(rows)/2)
+	for _, row := range rows {
+		h := holds[row.ID]
+		h.currency, h.referenceType = row.Currency, row.ReferenceType
+		if row.Amount > 0 {
+			h.debit, h.held = row.AccountID, row.Amount
+		} else {
+			h.credit = row.AccountID
+		}
+		holds[row.ID] = h
+	}
+	return holds
+}
+
+// writes are the rows one Flush inserts, and every account they touch.
+type writes struct {
+	ids         []uuid.UUID // entry ids in call order
+	entries     ledgerdb.InsertEntriesParams
+	resolutions ledgerdb.InsertResolutionsParams
+	postings    ledgerdb.InsertPostingsParams
+	accounts    []uuid.UUID
+}
+
+// Phases of an entry (TD §3.1).
+const (
+	phasePosted  = "posted"
+	phasePending = "pending"
+)
+
+// plan turns the batch into rows, assigning entry ids in call order (D10).
+func (b *Batch) plan(ctx context.Context, q *ledgerdb.Queries, holds map[uuid.UUID]hold) (*writes, error) {
+	w := &writes{}
+	for _, o := range b.ops {
+		if o.res != nil {
+			w.addResolution(*o.res, holds[o.res.hold])
+			continue
+		}
+		e := o.entry
+		id := ids.New()
+		for i, p := range e.Postings {
+			account, err := b.postingAccount(ctx, q, p.Account)
+			if err != nil {
+				return nil, err
+			}
+			w.addPosting(id, int16(i+1), account, p.Amount) // validateEntry caps postings at MaxInt16
+		}
+		phase, expires := phasePosted, pgtype.Timestamptz{}
+		if e.PendingUntil != nil {
+			phase, expires = phasePending, pgtype.Timestamptz{Time: *e.PendingUntil, Valid: true}
+		}
+		w.addEntry(id, e.Kind, phase, e.Currency, e.ReferenceType, e.ReferenceID, expires)
+	}
+	return w, nil
+}
+
+// postingAccount resolves a posting's reference. A batch that called Lock
+// uses only the references Lock resolved (brief D6): anything else would need
+// a second, out-of-order lock.
+func (b *Batch) postingAccount(ctx context.Context, q *ledgerdb.Queries, r AccountRef) (uuid.UUID, error) {
+	if !b.locked {
+		return b.accountID(ctx, q, r)
+	}
+	if id, ok := b.accounts[r]; ok {
+		return id, nil
+	}
+	return uuid.UUID{}, fmt.Errorf("%w: %s (owner %s, shard %d) was not passed to Lock", ErrNotLocked, r.Code, r.Owner, r.Shard)
+}
+
+// addResolution adds a resolution and, for POSTED, its resolving entry: the
+// hold's accounts, currency and reference type, amount moved (brief D13).
+func (w *writes) addResolution(r resolution, h hold) {
+	w.accounts = append(w.accounts, h.debit, h.credit)
+	var resolving uuid.UUID // zero: NULL (InsertResolutions)
+	if r.outcome == OutcomePosted {
+		resolving = ids.New()
+		w.addEntry(resolving, r.kind, phasePosted, h.currency, h.referenceType, r.ref, pgtype.Timestamptz{})
+		w.addPosting(resolving, 1, h.debit, r.amount)
+		w.addPosting(resolving, 2, h.credit, -r.amount)
+	}
+	w.resolutions.PendingEntryIds = append(w.resolutions.PendingEntryIds, r.hold)
+	w.resolutions.Outcomes = append(w.resolutions.Outcomes, string(r.outcome))
+	w.resolutions.PostedAmounts = append(w.resolutions.PostedAmounts, r.amount)
+	w.resolutions.ResolvingEntryIds = append(w.resolutions.ResolvingEntryIds, resolving)
+}
+
+func (w *writes) addEntry(id uuid.UUID, kind, phase, currency, referenceType string, reference uuid.UUID, expires pgtype.Timestamptz) {
+	w.ids = append(w.ids, id)
+	e := &w.entries
+	e.Ids = append(e.Ids, id)
+	e.Kinds = append(e.Kinds, kind)
+	e.Phases = append(e.Phases, phase)
+	e.Currencies = append(e.Currencies, currency)
+	e.ReferenceTypes = append(e.ReferenceTypes, referenceType)
+	e.ReferenceIds = append(e.ReferenceIds, reference)
+	e.PendingExpiresAt = append(e.PendingExpiresAt, expires)
+}
+
+func (w *writes) addPosting(entry uuid.UUID, seq int16, account uuid.UUID, amount int64) {
+	w.accounts = append(w.accounts, account)
+	p := &w.postings
+	p.EntryIds = append(p.EntryIds, entry)
+	p.Seqs = append(p.Seqs, seq)
+	p.AccountIds = append(p.AccountIds, account)
+	p.Amounts = append(p.Amounts, amount)
+}
+
+// lockFor takes the batch's single lock (brief D6): one lock_accounts call
+// for every account, or, after Lock, a check that Lock covered them all.
+func (b *Batch) lockFor(ctx context.Context, q *ledgerdb.Queries, accounts []uuid.UUID) error {
+	if !b.locked {
+		_, err := lockAccounts(ctx, q, accounts)
+		return err
+	}
+	for _, a := range accounts {
+		if !b.lockedIDs[a] {
+			return fmt.Errorf("%w: account %s", ErrNotLocked, a)
+		}
+	}
+	return nil
+}
+
+// checkUnresolved fails with ErrAlreadyResolved when a target hold already
+// has a resolution (TD §3.2: a hold resolves once; brief D12).
+func checkUnresolved(ctx context.Context, q *ledgerdb.Queries, targets []uuid.UUID) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	done, err := q.ResolvedHolds(ctx, targets)
+	if err != nil {
+		return fmt.Errorf("ledger: read resolutions: %w", mapError(err))
+	}
+	if len(done) > 0 {
+		return fmt.Errorf("%w: hold %s", ErrAlreadyResolved, done[0])
+	}
+	return nil
+}
+
+// insert writes entries, then resolutions, then postings sorted by account,
+// then unsealed rows (TD §3.3). Resolutions come before postings, so a
+// capture of a fully held bounded account releases the hold before its
+// postings meet within_bound (brief D11).
+func (w *writes) insert(ctx context.Context, q *ledgerdb.Queries) error {
+	if len(w.ids) > 0 {
+		if err := q.InsertEntries(ctx, w.entries); err != nil {
+			return fmt.Errorf("ledger: insert entries: %w", mapError(err))
+		}
+	}
+	if len(w.resolutions.PendingEntryIds) > 0 {
+		if err := q.InsertResolutions(ctx, w.resolutions); err != nil {
+			return fmt.Errorf("ledger: insert resolutions: %w", mapError(err))
+		}
+	}
+	if len(w.postings.EntryIds) > 0 {
+		if err := q.InsertPostings(ctx, w.postings); err != nil {
+			return fmt.Errorf("ledger: insert postings: %w", mapError(err))
+		}
+	}
+	if len(w.ids) > 0 {
+		if err := q.InsertUnsealed(ctx, w.ids); err != nil {
+			return fmt.Errorf("ledger: insert unsealed: %w", mapError(err))
+		}
+	}
+	return nil
 }

@@ -33,9 +33,6 @@ var (
 	ErrBatchUsed = errors.New("ledger: batch already used")
 )
 
-// errNotImplemented marks the G2 stubs; the implementation removes it.
-var errNotImplemented = errors.New("ledger: not implemented (P1-06 G2 stub)")
-
 // Constraint names the kit maps to its sentinels (P1-05 brief Contracts › Errors).
 const (
 	constraintWithinBound   = "within_bound"                  // 23514, INV M4

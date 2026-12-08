@@ -156,10 +156,11 @@ func (b *Batch) Lock(ctx context.Context, refs ...AccountRef) (map[AccountRef]Ba
 func (b *Batch) Post(e Entry)
 func (b *Batch) Resolve(pendingID uuid.UUID, o Outcome, amount int64, kind string, ref uuid.UUID)
 func (b *Batch) Flush(ctx context.Context) ([]uuid.UUID, error)
-var ErrBoundViolated, ErrAlreadyPosted, ErrAlreadyResolved error
+func (s *Service) OpenAccount(ctx context.Context, tx pgx.Tx, ref AccountRef, lowerBound *int64) (uuid.UUID, error)
+var ErrBoundViolated, ErrAlreadyPosted, ErrAlreadyResolved, ErrNotLocked error
 ```
 
-`Flush` validates (Σ = 0; holds two-legged), resolves shards (`hash(entry_id) mod N`) and lazy owner accounts, locks all accounts once `ORDER BY id FOR UPDATE` through `ledger.lock_accounts` (the last lock level of each product), inserts entries, resolutions and postings sorted by account, inserts `unsealed`, and maps `23514 within_bound` → `ErrBoundViolated`, `23505 (kind, reference_id)` → `ErrAlreadyPosted`. Callers that may hit a bound and continue flush inside a savepoint.
+`Flush` validates (Σ = 0; holds two-legged), resolves shards (one per account and batch: `hash(batch id) mod N`) and lazy owner accounts, locks all accounts once `ORDER BY id FOR UPDATE` through `ledger.lock_accounts` (the last lock level of each product), inserts entries, resolutions and postings sorted by account, inserts `unsealed`, and maps `23514 within_bound` → `ErrBoundViolated`, `23505 (kind, reference_id)` → `ErrAlreadyPosted`; a hold that already has a resolution → `ErrAlreadyResolved`. `Lock` reads balances under the same single lock: a batch that calls it posts only to the accounts it locked (`ErrNotLocked`). Accounts with per-owner bounds or shards are opened with `OpenAccount`; lazy classes are created on first use. Callers that may hit a bound and continue flush inside a savepoint.
 
 ### 3.4 Sharding, sealing, rebuild
 

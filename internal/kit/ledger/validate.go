@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"fmt"
+	"math"
 	"uuid"
 )
 
@@ -44,6 +45,8 @@ func validateEntry(e Entry) error {
 		return fmt.Errorf("%w: entry %s without currency", ErrInvalid, e.Kind)
 	case len(e.Postings) < 2:
 		return fmt.Errorf("%w: entry %s has %d postings, want at least 2", ErrInvalid, e.Kind, len(e.Postings))
+	case len(e.Postings) > math.MaxInt16:
+		return fmt.Errorf("%w: entry %s has %d postings, at most %d", ErrInvalid, e.Kind, len(e.Postings), math.MaxInt16)
 	case e.PendingUntil != nil && len(e.Postings) != 2:
 		return fmt.Errorf("%w: hold %s has %d postings, want 2", ErrInvalid, e.Kind, len(e.Postings))
 	}

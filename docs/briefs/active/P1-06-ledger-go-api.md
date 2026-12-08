@@ -343,8 +343,11 @@ Stop and report instead of choosing when:
 - 2026-12-08 — step 2 done (strong): `queries.sql`, generated `internal/ledgerdb`. `task gen` + `sqlc diff` → exit 0; `go build ./...` → ok; lint 0 issues.
 - 2026-12-08 — step 3 done (strong): `NewService` checks, `Balance.Available`, `validate.go` (D14), batch bookkeeping and single use (D16); `Post` clones the postings slice. `go test -short ./internal/kit/ledger/` → ok; lint 0 issues.
 - 2026-12-08 — steps 4 and 5 done together (strong; `accountID` is unused until `Lock`, so step 4 alone is not lint-clean): `OpenAccount`, `accountID` (AnyShard, lazy creation), `mapError` (D19), `Lock`. `go test -run 'TestLedger/.*/Batch_OpenAccountIsIdempotent$'` → ok; the Lock cases need `Flush` for their setup and are verified with step 6.
+- 2026-12-08 — step 6 done (strong): `Flush` (read holds, plan rows with ids in call order, single lock or the Lock-coverage check, D12 check, inserts entries → resolutions → postings → unsealed), `Resolve` POSTED entries, G2 stub sentinel removed. `go test ./internal/kit/ledger/...` → ok (62 Batch cases and subtests pass in both products, P1-05 cases unchanged); lint 0 issues.
+- 2026-12-08 — step 7 done (strong): TD §3.3 edit (Contracts › TD edit), E16 kit sentence, AGENTS.md (`task gen`, sqlc step, sqlc pin), `doc.go`. `task check` → `check OK`; `task test` (`-race`) → all ok.
 
 ## Surprises
 - Step 2 (query shape, brief gap): Contracts › Queries wrote the owner predicate as `owner_id IS NOT DISTINCT FROM $x`. A spike (PostgreSQL 18.6, 200k accounts) showed it never uses the `(code, owner_id, shard, currency)` unique index (parallel seq scan, custom and generic plans), so every lookup of a customer account would scan all of them. `FindAccount` and `ListShards` use `owner_id = $x OR ($x IS NULL AND owner_id IS NULL)` instead (bitmap OR of two index probes); names, parameters and results are unchanged. Reported to the owner.
+- Step 6 (implementation detail within D14/D6): `validateEntry` also rejects more than 32 767 postings (`postings.seq` is `smallint`). In a batch that called `Lock`, a posting must use a reference that was passed to `Lock`; a different reference to the same account (e.g. `AnyShard` vs its concrete shard) is `ErrNotLocked` without a database lookup, so `ErrNotLocked` never creates a lazy account first.
 
 ## Outcome
