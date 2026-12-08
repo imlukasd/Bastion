@@ -1,7 +1,6 @@
 package ledger
 
 import (
-	"context"
 	"fmt"
 	"time"
 	"uuid"
@@ -109,11 +108,6 @@ func NewService(classes ...Class) (*Service, error) {
 		s.classes[c.Code] = c
 	}
 	return s, nil
-}
-
-// OpenAccount creates the account ref names, or returns the existing one (brief D8).
-func (s *Service) OpenAccount(ctx context.Context, tx pgx.Tx, ref AccountRef, lowerBound *int64) (uuid.UUID, error) {
-	return uuid.UUID{}, errNotImplemented
 }
 
 // NewBatch starts the batch of one transaction (TD §3.3). Use one batch per

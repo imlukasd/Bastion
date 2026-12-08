@@ -342,6 +342,7 @@ Stop and report instead of choosing when:
 - 2026-12-08 — step 1 done (strong): sqlc v1.31.1 in tools.mod (shared indirect deps bumped: x/text, protobuf, multierr; golangci-lint and govulncheck still build), `sqlc.yaml`, `task gen`, `sqlc` step. `go test ./scripts/check/` → ok.
 - 2026-12-08 — step 2 done (strong): `queries.sql`, generated `internal/ledgerdb`. `task gen` + `sqlc diff` → exit 0; `go build ./...` → ok; lint 0 issues.
 - 2026-12-08 — step 3 done (strong): `NewService` checks, `Balance.Available`, `validate.go` (D14), batch bookkeeping and single use (D16); `Post` clones the postings slice. `go test -short ./internal/kit/ledger/` → ok; lint 0 issues.
+- 2026-12-08 — steps 4 and 5 done together (strong; `accountID` is unused until `Lock`, so step 4 alone is not lint-clean): `OpenAccount`, `accountID` (AnyShard, lazy creation), `mapError` (D19), `Lock`. `go test -run 'TestLedger/.*/Batch_OpenAccountIsIdempotent$'` → ok; the Lock cases need `Flush` for their setup and are verified with step 6.
 
 ## Surprises
 - Step 2 (query shape, brief gap): Contracts › Queries wrote the owner predicate as `owner_id IS NOT DISTINCT FROM $x`. A spike (PostgreSQL 18.6, 200k accounts) showed it never uses the `(code, owner_id, shard, currency)` unique index (parallel seq scan, custom and generic plans), so every lookup of a customer account would scan all of them. `FindAccount` and `ListShards` use `owner_id = $x OR ($x IS NULL AND owner_id IS NULL)` instead (bitmap OR of two index probes); names, parameters and results are unchanged. Reported to the owner.

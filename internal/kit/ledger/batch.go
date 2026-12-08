@@ -1,12 +1,16 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/imlukasd/Bastion/internal/kit/ledger/internal/ledgerdb"
 )
 
 // Batch collects the entries and resolutions of one transaction and writes
@@ -19,6 +23,9 @@ type Batch struct {
 	ops     []op // Post and Resolve calls, in call order
 	flushed bool // Flush was called: every later call fails (D16)
 	locked  bool // Lock was called: Flush writes only to the locked accounts (D6)
+
+	accounts  map[AccountRef]uuid.UUID // resolved references
+	lockedIDs map[uuid.UUID]bool       // the accounts Lock locked
 }
 
 // op is one Post (entry) or Resolve (res) call.
@@ -52,7 +59,50 @@ func (b *Batch) Lock(ctx context.Context, refs ...AccountRef) (map[AccountRef]Ba
 		}
 	}
 	b.locked = true
-	return nil, errNotImplemented
+	q := ledgerdb.New(b.tx)
+	byRef := make(map[AccountRef]uuid.UUID, len(refs))
+	for _, r := range refs {
+		id, err := b.accountID(ctx, q, r)
+		if err != nil {
+			return nil, err
+		}
+		byRef[r] = id
+	}
+	rows, err := lockAccounts(ctx, q, slices.Collect(maps.Values(byRef)))
+	if err != nil {
+		return nil, err
+	}
+	b.lockedIDs = make(map[uuid.UUID]bool, len(rows))
+	balances := make(map[AccountRef]Balance, len(refs))
+	for r, id := range byRef {
+		b.lockedIDs[id] = true
+		row := rows[id]
+		balances[r] = Balance{
+			ID: row.ID, NormalSide: Side(row.NormalSide), Posted: row.Posted,
+			PendingDr: row.PendingDr, PendingCr: row.PendingCr, LowerBound: row.LowerBound,
+		}
+	}
+	return balances, nil
+}
+
+// lockAccounts locks the distinct accounts of ids in one ledger.lock_accounts
+// call, which takes them ORDER BY id FOR UPDATE (TD §3.3; Pay §18.1 level 6,
+// Tickets §28.1 level 12), and returns the locked rows by id.
+func lockAccounts(ctx context.Context, q *ledgerdb.Queries, accounts []uuid.UUID) (map[uuid.UUID]ledgerdb.LedgerAccount, error) {
+	slices.SortFunc(accounts, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	accounts = slices.Compact(accounts)
+	rows, err := q.LockAccounts(ctx, accounts)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: lock accounts: %w", mapError(err))
+	}
+	if len(rows) != len(accounts) {
+		return nil, fmt.Errorf("ledger: locked %d of %d accounts", len(rows), len(accounts))
+	}
+	byID := make(map[uuid.UUID]ledgerdb.LedgerAccount, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	return byID, nil
 }
 
 // Post adds an entry to the batch. A non-nil PendingUntil makes it a hold
