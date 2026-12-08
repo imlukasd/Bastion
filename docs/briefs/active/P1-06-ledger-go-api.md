@@ -61,12 +61,12 @@ Skip: none (critical item)
 | D3 | How is generated code kept in sync? | `task gen` runs `go tool -modfile=tools.mod sqlc generate`; `task check` gains a step `sqlc` = `go tool -modfile=tools.mod sqlc diff` after `vet`. | writer | Spike: `sqlc diff` exits 0 when clean and 1 when a generated file differs. |
 | D4 | sqlc spike results (v1.31.1, scratch module, schema = both Pay migrations) | Parses 0002 (plpgsql, `NULLS NOT DISTINCT`, constraint triggers) and infers `lock_accounts` rows as `LedgerAccount`. Multi-argument `unnest(a, b, …)` is rejected ("function unnest(unknown, …) does not exist"), so bulk inserts use one `unnest` per column in the select list. Overrides: `uuid` → stdlib `uuid.UUID`, nullable `uuid` → `*uuid.UUID`, nullable `timestamptz` → `*time.Time`; `timestamptz[]` stays `[]pgtype.Timestamptz` (so posted entries pass NULL). A nullable `uuid[]` is not expressible, so `resolving_entry_id` passes the zero UUID and the query applies `NULLIF(…, '00000000-…'::uuid)`. sqlc needs cgo (gcc, already a prerequisite). | spike | Settles every query shape in Contracts. Runtime behaviour is covered by the item's integration tests. |
 | D5 | Shard choice | One shard per sharded account per batch: `fnv64a(batch id) mod N`, where the batch id is a UUIDv7 made by `NewBatch` and N is the number of existing shards of (code, owner, currency), ordered by shard. TD §3.3 is amended. | owner (2026-12-08) | Spreads concurrent transactions as well as per-entry hashing does, locks fewer rows per transaction, and works for `Lock`, which runs before any entry id exists. |
-| D6 | `Lock` and "locks all accounts once" | `Lock` is optional and at most once per batch (`ErrBatchUsed`). It locks the named accounts through `lock_accounts`. A batch that called `Lock` posts only to locked accounts: every posting account and every account of a resolved hold must be in the locked set, else `Flush` returns `ErrNotLocked` before writing. A batch without `Lock` is locked by `Flush` in one `lock_accounts` call. | owner (2026-12-08) | A second lock call can take a lower id after a higher one and deadlock; this keeps one ordered lock per transaction (M4 Prevent). |
+| D6 | `Lock` and "locks all accounts once" | `Lock` is optional and at most once per batch (`ErrBatchUsed`). It locks the named accounts through `lock_accounts`. A batch that called `Lock` posts only to locked accounts: every posting account and every account of a resolved hold must be in the locked set, else `Flush` returns `ErrNotLocked` before writing. A batch without `Lock` is locked by `Flush` in one `lock_accounts` call. Review round 1: in a batch that called `Lock`, `Flush` looks references up without creating any account (a reference that names no account is `ErrNotLocked`) and decides by account id, so `AnyShard` and the concrete shard of a locked account are both accepted. `Lock` counts as done only when its lock succeeded. | owner (2026-12-08; round 1 2026-12-08) | A second lock call can take a lower id after a higher one and deadlock; this keeps one ordered lock per transaction (M4 Prevent). |
 | D7 | Account creation | `NewService(classes ...Class)`; a `Class` names a code, its normal side, and for lazy classes the constant lower bound. `Flush` and `Lock` create a missing account when its class is `Lazy`, the ref has an owner and shard 0. Every other account is opened with `Service.OpenAccount` (system accounts by P2-01/P4-01, per-owner bounds and shards by P3-02 and the Tickets items). | owner (2026-12-08) | Per-owner bounds and shard counts are business data the kit cannot read (E3). |
-| D8 | `OpenAccount` on an existing account | Idempotent: same normal side and lower bound → its id; different → `ErrAccountMismatch`. A code without a class → `ErrUnknownAccount`. `lowerBound != nil` with shard ≠ 0, or `AnyShard` → `ErrInvalid` (checked in Go; the `bounded_accounts_unsharded` constraint is P1-05's). | writer | Onboarding retries must not fail; a silently different bound would break M4. |
+| D8 | `OpenAccount` on an existing account | Idempotent: same normal side and lower bound → its id; different → `ErrAccountMismatch`. A code without a class → `ErrUnknownAccount`. `lowerBound != nil` with shard ≠ 0, or `AnyShard` → `ErrInvalid` (checked in Go; the `bounded_accounts_unsharded` constraint is P1-05's). Review round 1 (M4, TD §3.4 across rows): under `pg_advisory_xact_lock(hashtextextended(code‖owner‖currency, 0))`, taken first, `OpenAccount` also returns `ErrInvalid` for a shard ≠ 0 when shard 0 of (code, owner, currency) is bounded, for a bounded shard 0 when another shard exists, and for a lazy class unless shard is 0 and `lowerBound` equals the class's bound. | writer; round 1 owner (2026-12-08) | Onboarding retries must not fail; a silently different bound would break M4. |
 | D9 | Lazy insert and locking | Lazy accounts are inserted with `ON CONFLICT ON CONSTRAINT accounts_code_owner_shard_currency_key DO NOTHING`, then read back, before the single `lock_accounts` call. Two first uses of the same new account wait on the unique index outside the id order; the rare deadlock is `40P01`, which `db.InTx` retries (TD §1.5), and the retry finds the committed account. | writer | No other way to create without UPDATE privilege; the window exists only on an account's first use. |
 | D10 | Entry ids | `Flush` assigns `ids.New()` to every entry and returns them in call order (each `Post`, and each `Resolve` with `POSTED`, one id). So `Resolve` can only name a hold committed earlier or flushed earlier in the transaction: creating and resolving one hold in one batch is impossible by construction (the P1-05 `resolution_of_complete_hold` concern). | writer | TD §3.3 `Post` returns nothing and `Flush` returns the ids. |
-| D11 | Insert order | Entries (call order), then resolutions, then postings sorted by (account id, entry id, seq), then `unsealed`. Resolutions come before postings so a capture of a fully held bounded account passes `within_bound` (P1-05 handoff). Postings of one account apply in `Post` order (entry ids are UUIDv7, monotonic in one process, P1-03). | writer | TD §3.3 order; NOW.md note. |
+| D11 | Insert order | Entries (call order), then resolutions, then postings sorted by (account id, call ordinal), then `unsealed`. Resolutions come before postings so a capture of a fully held bounded account passes `within_bound` (P1-05 handoff). Postings of one account apply in `Post` order: the call ordinal (each posting's position in the batch) is passed to the insert, so the order does not depend on entry ids being monotonic (review round 1: UUIDv7 is not when the clock moves back). | writer | TD §3.3 order; NOW.md note. |
 | D12 | How `ErrAlreadyResolved` is decided | After `lock_accounts` (which includes the hold's accounts), `Flush` reads `pending_resolutions` for its targets; any row → `ErrAlreadyResolved` before writing. A concurrent resolver of the same hold waits on the same account locks and then, READ COMMITTED, sees the committed row. `23505 pending_resolutions_pkey` is still mapped to `ErrAlreadyResolved` as a fallback; that mutation is equivalent (unreachable), recorded at G4. | writer | Without the check, a retried capture with the same (kind, reference) would get `ErrAlreadyPosted` from its entry before its resolution. |
 | D13 | `Resolve` semantics | `POSTED`: 0 < amount ≤ held (checked in Go after reading the hold); a posted resolving entry with `kind` and `ref`, the hold's currency and reference type, postings `+amount` on the hold's debit account (seq 1) and `−amount` on its credit account (seq 2). `VOIDED`/`EXPIRED`: amount 0, kind `""`, ref zero, no entry. Target not a pending entry → `ErrUnknownHold`. | writer | P8 template: same accounts as the hold (TD §9.2); `resolutions_posted_has_entry`. |
 | D14 | Validation | Everything that needs no database is checked in `Flush` before any statement, returned as `ErrInvalid` (wrapped with the rule): kind, reference type, reference id, currency non-empty; ≥ 2 postings; no zero amount; every posting's `Account.Currency` = entry currency; Σ = 0 with overflow detection; pending (`PendingUntil != nil`) ⇒ exactly 2 postings; `Resolve` outcome known, amounts and kind/ref per D13, no hold resolved twice in one batch; refs: code non-empty, shard ≥ 0 or `AnyShard`. | writer | M1 Prevent: "`Batch.Flush` validates in Go"; an invalid batch never aborts the caller's transaction. |
@@ -193,15 +193,16 @@ Validation errors and `ErrUnknownAccount`/`ErrUnknownHold`/`ErrNotLocked`/`ErrAl
 ### Queries (`internal/kit/ledger/queries.sql`)
 | Name | Kind | SQL shape |
 | --- | --- | --- |
-| `FindAccount` | `:one` | `SELECT id, normal_side, lower_bound FROM ledger.accounts WHERE code = $ AND owner_id IS NOT DISTINCT FROM sqlc.narg(owner_id)::uuid AND shard = $ AND currency = $` |
-| `ListShards` | `:many` | `SELECT id, shard … WHERE code, owner (IS NOT DISTINCT FROM), currency ORDER BY shard` |
+| `FindAccount` | `:one` | `SELECT id, normal_side, lower_bound FROM ledger.accounts WHERE code = $ AND (owner_id = $o OR ($o IS NULL AND owner_id IS NULL)) AND shard = $ AND currency = $` (not `IS NOT DISTINCT FROM`, which cannot use the unique index: Surprises) |
+| `ListShards` | `:many` | `SELECT id, shard, lower_bound … WHERE code, owner (same predicate), currency ORDER BY shard` |
+| `LockAccountKey` | `:exec` | `SELECT pg_advisory_xact_lock(hashtextextended($key, 0))`, key = code, owner and currency joined (D8) |
 | `CreateAccount` | `:exec` | `INSERT … (id, code, owner_id, shard, currency, normal_side, lower_bound) VALUES (…) ON CONFLICT ON CONSTRAINT accounts_code_owner_shard_currency_key DO NOTHING` |
 | `LockAccounts` | `:many` | `SELECT * FROM ledger.lock_accounts(sqlc.arg(ids)::uuid[])` |
 | `HoldPostings` | `:many` | `SELECT e.id, e.currency, e.reference_type, p.seq, p.account_id, p.amount FROM ledger.entries e JOIN ledger.postings p ON p.entry_id = e.id WHERE e.id = ANY($::uuid[]) AND e.phase = 'pending'` |
 | `ResolvedHolds` | `:many` | `SELECT pending_entry_id FROM ledger.pending_resolutions WHERE pending_entry_id = ANY($::uuid[])` |
 | `InsertEntries` | `:exec` | select-list `unnest` per column; `pending_expires_at` from `timestamptz[]` (NULL for posted) |
 | `InsertResolutions` | `:exec` | select-list `unnest`; `NULLIF(unnest(resolving_entry_ids), '00000000-0000-0000-0000-000000000000'::uuid)` |
-| `InsertPostings` | `:exec` | `SELECT … FROM (SELECT unnest(…) AS entry_id, … ) p ORDER BY p.account_id, p.entry_id, p.seq` |
+| `InsertPostings` | `:exec` | `SELECT … FROM (SELECT unnest(…) AS entry_id, …, unnest(ordinals) AS ordinal) p ORDER BY p.account_id, p.ordinal` |
 | `InsertUnsealed` | `:exec` | `INSERT INTO ledger.unsealed (entry_id) SELECT unnest($::uuid[])` |
 
 ### `sqlc.yaml`
@@ -246,6 +247,7 @@ sql:
 5. `Lock`. Verify: `go test -run 'TestLedger/.*/Lock' ./internal/kit/ledger/` → pass.
 6. `Flush` writes, `Resolve`, error mapping. Verify: `go test ./internal/kit/ledger/...` → ok.
 7. Docs: TD §3.3, E16, AGENTS.md, `doc.go`. Verify: `task check` → `check OK`; `task test` → all ok.
+8. Review round 1: D6, D8, D11 amendments; `queries.sql` (`LockAccountKey`, `ListShards` bound, postings ordinal), `task gen`; the `queries.sql` header becomes `FindAccount`'s own doc. Verify: `go test ./internal/kit/ledger/...` → ok; `go test -race -count=20 -run 'TestLedger/.*/BatchRace' ./internal/kit/ledger/` → ok.
 
 ## Test map
 | Clause | Test (file › name) | Asserts |
@@ -260,6 +262,9 @@ sql:
 | 3 | › `OpenAccountIsIdempotent` | same args → same id; other bound → `ErrAccountMismatch`; bound with shard 1, `AnyShard` → `ErrInvalid`; unknown code → `ErrUnknownAccount` |
 | 4 | › `LockReturnsBalances` | balances and `Available()` per TD §3.2; second `Lock` → `ErrBatchUsed` |
 | 4 | › `LockedBatchPostsOnlyToLockedAccounts` | `Lock(A)` then post to B → `ErrNotLocked`, nothing written |
+| 4 | › `LockedBatchDecidesByAccountID` | after `Lock(AnyShard)`, a posting to the same account by its concrete shard commits; a posting to a fresh lazy account is `ErrNotLocked`, and in the still-open transaction no such account row exists |
+| 3 | › `OpenAccountKeepsBoundedAccountsUnsharded` | bounded shard 0 then shard 1 → `ErrInvalid`; shard 1 then bounded shard 0 → `ErrInvalid`; lazy class with no bound, another bound, or shard 1 → `ErrInvalid`; lazy class with its own bound → ok |
+| 3 | batch_race_integration_test.go › `ConcurrentOpenAccountsKeepBoundUnsharded` | A opens bounded shard 0 (open), B opening shard 1 waits on the advisory lock, A commits → B `ErrInvalid` |
 | 4 | batch_race_integration_test.go › `LockHoldsUntilCommit` | A `Lock` holds; B `Flush` on the account waits (lock wait observed), completes after A commits |
 | 4 | › `FlushLocksEveryAccountBeforeFirstWrite` | C holds Z (lowest id) through `lock_accounts`; A `Flush` resolves a hold on X, Y and posts to Z → A waits on Z; B `Flush` on X completes while A waits; A completes after C commits |
 | 5 | batch_integration_test.go › `FlushInsertsPostingsSortedByAccount` | postings of the batch in `ctid` order = sorted by (account id, entry id, seq) |
@@ -283,7 +288,7 @@ sql:
 | --- | --- | --- |
 | `Flush` without `Lock` | new lazy accounts (own uncommitted rows, D9), then every posting account and every resolved hold's account, one `ledger.lock_accounts` call, id order | Pay §18.1 level 6, Tickets §28.1 level 12 (last) |
 | `Lock`, then `Flush` | `Lock`: lazy inserts, then the named accounts in one `lock_accounts` call; `Flush`: no further lock (D6) | same |
-| `OpenAccount` | one insert (no lock beyond the unique index) | outside the order: callers open accounts in transactions that lock nothing else, or before their first lock |
+| `OpenAccount` | the advisory lock of (code, owner, currency) (D8), then one insert | outside the order: callers open accounts in transactions that lock nothing else, or before their first lock |
 Callers take their own levels (1 … 5 / 1 … 11) before `Lock` or `Flush`. The triggers' row updates touch only accounts already locked.
 
 ## Race table
@@ -294,6 +299,8 @@ Callers take their own levels (1 … 5 / 1 … 11) before `Lock` or `Flush`. The
 | Resolve hold H (POSTED) | Resolve H (POSTED same key, or VOIDED) | lock on H's accounts, then the D12 check (fallback `pending_resolutions_pkey`) | `ConcurrentResolutionsResolveOnce` |
 | `Lock` reads balances | Any `Flush` on those accounts | `lock_accounts` held until commit | `LockHoldsUntilCommit` |
 | `Flush` with a resolution on X, Y and a posting on Z < X | `Flush` on X | all locks taken before the first write, id order | `FlushLocksEveryAccountBeforeFirstWrite` |
+| `OpenAccount` bounded shard 0 | `OpenAccount` shard 1 of the same (code, owner, currency) | advisory lock, then the D8 sibling check | `ConcurrentOpenAccountsKeepBoundUnsharded` |
+| `OpenAccount` with bound b1 | `OpenAccount` of the same account with bound b2 | advisory lock; `ON CONFLICT DO NOTHING`, then `ErrAccountMismatch` | `OpenAccountIsIdempotent` (sequential) |
 | First use of a lazy account | First use of the same account | unique index; rare deadlock → `40P01` retried by `InTx` (D9) | none (documented; P1-09 CC1 exercises concurrency at scale) |
 
 ## Mutations
@@ -317,6 +324,12 @@ Callers take their own levels (1 … 5 / 1 … 11) before `Lock` or `Flush`. The
 | `InsertUnsealed` removed | `FlushInsertsUnsealed` |
 | Postings `ORDER BY` removed (call order) | `FlushInsertsPostingsSortedByAccount` |
 | `OpenAccount` mismatch check removed | `OpenAccountIsIdempotent` |
+| D8 sibling checks removed | `OpenAccountKeepsBoundedAccountsUnsharded` |
+| D8 lazy-class check removed | `OpenAccountKeepsBoundedAccountsUnsharded` |
+| D8 advisory lock removed | `ConcurrentOpenAccountsKeepBoundUnsharded` |
+| D6 locked batch creates lazy accounts | `LockedBatchDecidesByAccountID` |
+| D6 decision by reference instead of id | `LockedBatchDecidesByAccountID` |
+| Postings ordered by entry id instead of the ordinal | equivalent while UUIDv7 is monotonic; recorded |
 
 ## Out of scope
 - Chart of accounts and entry templates: P2-01 (Pay), P4-01 (Tickets).
