@@ -229,8 +229,8 @@
       "depends_on": ["P1-03", "P1-05"],
       "done_when": "The TD §3.3 API: one Batch per transaction; Flush validates sum = 0 and two-legged holds, resolves shards and lazy owner accounts, locks all accounts once ORDER BY id FOR UPDATE, inserts sorted by account, inserts unsealed, maps 23514 to ErrBoundViolated and 23505 to ErrAlreadyPosted; a hold resolves once (POSTED <= held, VOIDED, EXPIRED) and a second resolution returns ErrAlreadyResolved. Integration tests cover each path.",
       "verify": ["go test ./internal/kit/ledger/..."],
-      "status": "todo",
-      "owner": null,
+      "status": "in_progress",
+      "owner": "Claude",
       "evidence": null
     },
     {

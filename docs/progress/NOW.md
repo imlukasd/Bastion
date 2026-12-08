@@ -2,10 +2,10 @@
 
 Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 40 lines; history lives in [LOG.md](LOG.md).
 
-- **Updated:** 2026-12-07, Claude with Lukas (P1-05 done)
+- **Updated:** 2026-12-08, Claude with Lukas (P1-06 started)
 - **Phase:** 1 Foundations, in progress (5/15 done)
-- **Active item:** none
-- **Branch:** main
+- **Active item:** P1-06 Ledger kit: Go API (critical; brief being drafted)
+- **Branch:** item/P1-06-ledger-go-api
 
 ## State
 
@@ -21,8 +21,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 ## Next step
 
-1. Owner runs `/clear`, then `/catchup`.
-2. Propose the next ready item: P1-06 Ledger kit Go API (critical; builds on P1-05). For P1-06: call `lock_accounts` first; insert a resolution before the resolving entry's postings (TD §3.3), else `within_bound` can fail on a fully held account; reject or document creating and resolving one hold in one batch (`resolution_of_complete_hold`); map errors by constraint name (P1-05 brief › Contracts › Errors). Later: P1-07 decides how rows leave `ledger.unsealed`; P1-14 drift checks cover `pg_trigger.tgenabled` and definitions.
+1. Draft docs/briefs/active/P1-06-ledger-go-api.md (G1, critical, `Executor: strong`, full brief with Locks, Race table, Mutations): refs TD §3.2, §3.3, §1.5, INV M1, M4, M6, AD-08. Carry over from P1-05: call `lock_accounts` first; insert a resolution before the resolving entry's postings (TD §3.3); reject or document creating and resolving one hold in one batch (`resolution_of_complete_hold`); map errors by constraint name (P1-05 brief › Contracts › Errors). Wait for `approve brief`.
 
 ## Open questions (owner decides)
 
