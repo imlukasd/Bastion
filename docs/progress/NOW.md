@@ -4,7 +4,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 - **Updated:** 2026-12-08, Claude with Lukas (P1-06 started)
 - **Phase:** 1 Foundations, in progress (5/15 done)
-- **Active item:** P1-06 Ledger kit: Go API (critical; brief being drafted)
+- **Active item:** P1-06 Ledger kit: Go API (critical; brief approved 2026-12-08, writing tests)
 - **Branch:** item/P1-06-ledger-go-api
 
 ## State
@@ -21,7 +21,7 @@ Overwritten at every handoff (AGENTS.md › Session protocol › End). At most 4
 
 ## Next step
 
-1. Draft docs/briefs/active/P1-06-ledger-go-api.md (G1, critical, `Executor: strong`, full brief with Locks, Race table, Mutations): refs TD §3.2, §3.3, §1.5, INV M1, M4, M6, AD-08. Carry over from P1-05: call `lock_accounts` first; insert a resolution before the resolving entry's postings (TD §3.3); reject or document creating and resolving one hold in one batch (`resolution_of_complete_hold`); map errors by constraint name (P1-05 brief › Contracts › Errors). Wait for `approve brief`.
+1. G2: write the tests of the brief's Test map (docs/briefs/active/P1-06-ledger-go-api.md) with compiling stubs from its Contracts, plus the `sqlc` step in scripts/check/main_test.go; run them, show they fail for the right reason, wait for `ok tests`. Integration tests need Docker (WSL integration on).
 
 ## Open questions (owner decides)
 
