@@ -29,6 +29,7 @@ func batchCases() []ledgerCase {
 		{name: "Batch_LockReturnsBalances", run: testBatchLockReturnsBalances},
 		{name: "Batch_LockedBatchPostsOnlyToLockedAccounts", run: testBatchLockedBatchPostsOnlyToLockedAccounts},
 		{name: "Batch_LockedBatchDecidesByAccountID", run: testBatchLockedBatchDecidesByAccountID},
+		{name: "Batch_LockedBatchAnyShardUsesLockedShard", run: testBatchLockedBatchAnyShardUsesLockedShard},
 		{name: "Batch_OpenAccountKeepsBoundedAccountsUnsharded", run: testBatchOpenAccountKeepsBoundedAccountsUnsharded},
 		{name: "Batch_FlushInsertsPostingsSortedByAccount", run: testBatchFlushInsertsPostingsSortedByAccount},
 		{name: "Batch_FlushInsertsUnsealed", run: testBatchFlushInsertsUnsealed},
@@ -945,4 +946,46 @@ func testBatchOpenAccountKeepsBoundedAccountsUnsharded(t *testing.T, p product) 
 	}
 	k.open(wallet, bound(0))
 	k.wantBalance(wallet, balance{})
+}
+
+// Clause 4 (brief D6, review round 2): after Lock(shard 1), AnyShard resolves
+// to the locked shard, whatever shard the batch id would hash to.
+func testBatchLockedBatchAnyShardUsesLockedShard(t *testing.T, p product) {
+	k := newKit(t, p)
+	bank, incoming := ref(codeBank), ref(codeIncoming)
+	k.open(bank, nil)
+	var shard1 uuid.UUID
+	for s := range int16(2) {
+		r := incoming
+		r.Shard = s
+		id := k.open(r, nil)
+		if s == 1 {
+			shard1 = id
+		}
+	}
+	locked := incoming
+	locked.Shard = 1
+	anyShard := incoming
+	anyShard.Shard = ledger.AnyShard
+	ctx := t.Context()
+
+	for i := range 16 {
+		var got []uuid.UUID
+		err := pgx.BeginFunc(ctx, k.conn, func(tx pgx.Tx) error {
+			b := k.svc.NewBatch(tx)
+			if _, err := b.Lock(ctx, bank, locked); err != nil {
+				return err
+			}
+			b.Post(move("test_capture", bank, anyShard, 1))
+			var err error
+			got, err = b.Flush(ctx)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("batch %d: Lock(shard 1), then AnyShard: %v", i, err)
+		}
+		if acc := k.postings(got[0])[1].Account; acc != shard1 {
+			t.Fatalf("batch %d posted to %s, want the locked shard %s", i, acc, shard1)
+		}
+	}
 }
